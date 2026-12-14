@@ -36,7 +36,7 @@ const DEFAULT_SETTINGS = {
   },
   minimax: {
     apiKey: '',
-    baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1',
+    baseUrl: 'https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1',
     model: 'MiniMax/MiniMax-M4'
   },
   bridge: {
