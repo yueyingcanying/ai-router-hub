@@ -113,6 +113,8 @@ const els = {
   toolPanel: document.getElementById('toolPanel'),
   toolPanelList: document.getElementById('toolPanelList'),
   closeToolPanelBtn: document.getElementById('closeToolPanelBtn'),
+  resizerLeft: document.getElementById('resizerLeft'),
+  resizerRight: document.getElementById('resizerRight'),
   bridgeMode: document.getElementById('bridgeMode'),
   bridgeUrl: document.getElementById('bridgeUrl'),
   bridgeToken: document.getElementById('bridgeToken'),
@@ -534,16 +536,57 @@ function patchStreamingMessage(m) {
   renderToolPanel(conv);
 }
 
+// 三栏自由拉伸：左栏/右栏宽度可拖，中间自适应，宽度持久化
+function setupColumnResizers() {
+  const rootStyle = document.documentElement.style;
+  const savedLeft = Number(localStorage.getItem('hubSidebarW'));
+  const savedRight = Number(localStorage.getItem('hubToolPanelW'));
+  if (savedLeft >= 180 && savedLeft <= 480) rootStyle.setProperty('--sidebar-w', `${savedLeft}px`);
+  if (savedRight >= 260 && savedRight <= 720) rootStyle.setProperty('--toolpanel-w', `${savedRight}px`);
+
+  function drag(handle, onMove, onDone) {
+    handle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add('dragging');
+      document.body.classList.add('col-dragging');
+      const move = (ev) => onMove(ev.clientX);
+      const up = () => {
+        handle.classList.remove('dragging');
+        document.body.classList.remove('col-dragging');
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', up);
+        onDone();
+      };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up);
+    });
+  }
+
+  drag(els.resizerLeft,
+    (x) => rootStyle.setProperty('--sidebar-w', `${Math.min(480, Math.max(180, x))}px`),
+    () => localStorage.setItem('hubSidebarW',
+      String(parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-w'), 10) || 264)));
+
+  drag(els.resizerRight,
+    (x) => rootStyle.setProperty('--toolpanel-w',
+      `${Math.min(720, Math.max(260, window.innerWidth - x))}px`),
+    () => localStorage.setItem('hubToolPanelW',
+      String(parseInt(getComputedStyle(document.documentElement).getPropertyValue('--toolpanel-w'), 10) || 380)));
+}
+
 function setToolPanelOpen(open) {
   state.toolPanelOpen = open;
   localStorage.setItem('hubToolPanelOpen', open ? '1' : '0');
   els.toolPanel.classList.toggle('hidden', !open);
+  els.resizerRight.classList.toggle('hidden', !open);
   if (open) renderToolPanel(getActiveConv());
 }
 
 // 右侧工具栏：列出当前会话全部工具调用，可隐藏/保持展开（状态持久化）
 function renderToolPanel(conv) {
   els.toolPanel.classList.toggle('hidden', !state.toolPanelOpen);
+  els.resizerRight.classList.toggle('hidden', !state.toolPanelOpen);
   if (!state.toolPanelOpen) return;
   const list = els.toolPanelList;
   list.innerHTML = '';
@@ -1620,6 +1663,7 @@ function bindEvents() {
     setTimeout(() => (els.copyInstallCmdBtn.textContent = '复制安装命令'), 1200);
   });
 
+  setupColumnResizers();
   els.toggleToolPanelBtn.addEventListener('click', () => setToolPanelOpen(!state.toolPanelOpen));
   els.closeToolPanelBtn.addEventListener('click', () => setToolPanelOpen(false));
   els.pickWorkspaceBtn.addEventListener('click', async () => {
