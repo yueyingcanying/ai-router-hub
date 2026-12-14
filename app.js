@@ -797,6 +797,39 @@ function renderMessages() {
         ' · 在右侧工具栏查看';
       line.addEventListener('click', () => setToolPanelOpen(true));
       wrap.appendChild(line);
+
+      // 本次每个文件增删行数（edit 按 target/replacement 行数算，write 按写入行数算）
+      const diffByFile = {};
+      const countLines = (t) => (t ? String(t).split('\n').length : 0);
+      m.toolCalls.forEach((tc) => {
+        if (tc.status !== 'done' || !tc.call.path) return;
+        const d = (diffByFile[tc.call.path] ||= { add: 0, del: 0 });
+        if (tc.call.tool === 'edit_file') {
+          d.del += countLines(tc.call.target);
+          d.add += countLines(tc.call.replacement);
+        } else if (tc.call.tool === 'write_file') {
+          d.add += countLines(tc.call.content);
+        } else if (tc.call.tool === 'delete_file') {
+          d.del += 1;
+        }
+      });
+      const diffEntries = Object.entries(diffByFile).filter(([, d]) => d.add || d.del);
+      if (diffEntries.length > 0) {
+        const diffLine = document.createElement('div');
+        diffLine.className = 'diff-stat-line';
+        diffEntries.forEach(([path, d], i) => {
+          if (i > 0) diffLine.appendChild(document.createTextNode(' · '));
+          diffLine.appendChild(document.createTextNode(`${path} `));
+          const add = document.createElement('span');
+          add.className = 'diff-add';
+          add.textContent = `+${d.add}`;
+          const del = document.createElement('span');
+          del.className = 'diff-del';
+          del.textContent = ` −${d.del}`;
+          diffLine.append(add, del);
+        });
+        wrap.appendChild(diffLine);
+      }
     }
 
     const allToolsDone = !m.toolCalls || m.toolCalls.every((t) => t.status !== 'pending');
