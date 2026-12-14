@@ -623,10 +623,13 @@ function renderMessages() {
 
     if (Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
       m.toolCalls.forEach((tc, tcIdx) => {
-        const card = document.createElement('div');
+        const card = document.createElement('details');
         card.className = 'tool-card';
+        // 已完成/已拒绝的工具卡片默认折叠成一行，避免读多个文件时占满屏幕；
+        // 待确认和失败的保持展开。
+        if (tc.status === 'pending' || tc.status === 'error') card.open = true;
 
-        const header = document.createElement('div');
+        const header = document.createElement('summary');
         header.className = 'tool-card-header';
         header.textContent = `🛠️ ${tc.call.tool} ${tc.call.path || tc.call.command || ''}`;
 

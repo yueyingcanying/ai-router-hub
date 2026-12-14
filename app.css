@@ -679,7 +679,7 @@ input:focus {
 }
 
 .tool-card {
-  margin-top: 10px;
+  margin-top: 6px;
   border: 1px solid var(--border);
   background: #0b0d12;
   border-radius: 10px;
@@ -688,6 +688,8 @@ input:focus {
 }
 
 .tool-card-header {
+  cursor: pointer;
+  list-style: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
