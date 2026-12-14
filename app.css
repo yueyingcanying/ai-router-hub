@@ -905,3 +905,6 @@ input:focus {
 .col-resizer:hover, .col-resizer.dragging { background: var(--accent); }
 .col-resizer.hidden { display: none; }
 body.col-dragging { cursor: col-resize; user-select: none; }
+
+.sidebar.hidden { display: none; }
+#showSidebarBtn.hidden { display: none; }

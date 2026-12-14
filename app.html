@@ -9,12 +9,13 @@
 <body>
   <div class="layout">
     <!-- 左侧历史会话栏 -->
-    <aside class="sidebar">
+    <aside class="sidebar" id="leftSidebar">
       <div class="sidebar-header">
         <div class="brand">
           <span class="brand-icon">◈</span>
           <span>AI Router Hub</span>
         </div>
+        <button id="hideSidebarBtn" class="btn-icon" title="隐藏左栏">◀</button>
         <button id="newChatBtn" class="btn-primary btn-sm" title="新建对话">+ 新对话</button>
       </div>
 
@@ -37,6 +38,7 @@
       <!-- 顶栏：模型选择 + 各家实时状态 -->
       <header class="topbar">
         <div class="model-picker-wrap">
+          <button id="showSidebarBtn" class="btn-secondary btn-sm hidden" title="显示左栏">▶ 历史</button>
           <label for="modelSelect" class="sr-only">选择模型</label>
           <select id="modelSelect" class="model-select">
             <option value="auto">✨ Auto（智能评估并精准路由）</option>

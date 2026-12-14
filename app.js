@@ -67,7 +67,8 @@ const state = {
   isToolRunning: false,
   showHiddenContext: false,
   stopRequested: false,
-  toolPanelOpen: localStorage.getItem('hubToolPanelOpen') === '1'
+  toolPanelOpen: localStorage.getItem('hubToolPanelOpen') === '1',
+  sidebarOpen: localStorage.getItem('hubSidebarOpen') !== '0'
 };
 
 const els = {
@@ -115,6 +116,9 @@ const els = {
   closeToolPanelBtn: document.getElementById('closeToolPanelBtn'),
   resizerLeft: document.getElementById('resizerLeft'),
   resizerRight: document.getElementById('resizerRight'),
+  leftSidebar: document.getElementById('leftSidebar'),
+  hideSidebarBtn: document.getElementById('hideSidebarBtn'),
+  showSidebarBtn: document.getElementById('showSidebarBtn'),
   bridgeMode: document.getElementById('bridgeMode'),
   bridgeUrl: document.getElementById('bridgeUrl'),
   bridgeToken: document.getElementById('bridgeToken'),
@@ -573,6 +577,18 @@ function setupColumnResizers() {
       `${Math.min(720, Math.max(260, window.innerWidth - x))}px`),
     () => localStorage.setItem('hubToolPanelW',
       String(parseInt(getComputedStyle(document.documentElement).getPropertyValue('--toolpanel-w'), 10) || 380)));
+}
+
+function applySidebarOpen() {
+  els.leftSidebar.classList.toggle('hidden', !state.sidebarOpen);
+  els.resizerLeft.classList.toggle('hidden', !state.sidebarOpen);
+  els.showSidebarBtn.classList.toggle('hidden', state.sidebarOpen);
+}
+
+function setSidebarOpen(open) {
+  state.sidebarOpen = open;
+  localStorage.setItem('hubSidebarOpen', open ? '1' : '0');
+  applySidebarOpen();
 }
 
 function setToolPanelOpen(open) {
@@ -1664,6 +1680,9 @@ function bindEvents() {
   });
 
   setupColumnResizers();
+  applySidebarOpen();
+  els.hideSidebarBtn.addEventListener('click', () => setSidebarOpen(false));
+  els.showSidebarBtn.addEventListener('click', () => setSidebarOpen(true));
   els.toggleToolPanelBtn.addEventListener('click', () => setToolPanelOpen(!state.toolPanelOpen));
   els.closeToolPanelBtn.addEventListener('click', () => setToolPanelOpen(false));
   els.pickWorkspaceBtn.addEventListener('click', async () => {
