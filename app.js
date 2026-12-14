@@ -165,16 +165,24 @@ function handleHubStream(msg) {
   }
 }
 
+// 功能按钮图标（引用 app.html 里的 SVG sprite），text 经转义后拼入
+function iconSvg(name) {
+  return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+}
+function setBtnContent(btn, iconName, text) {
+  btn.innerHTML = `${iconSvg(iconName)}<span>${escapeHtml(text)}</span>`;
+}
+
 function setGenerating(on) {
   state.isGenerating = on;
   if (!on) {
     state.activeAbortController = null;
     state.currentWebProviderId = null;
-    els.sendBtn.textContent = '发送';
+    setBtnContent(els.sendBtn, 'arrow-up', '发送');
     els.sendBtn.disabled = false;
     els.sendBtn.classList.remove('stopping');
   } else {
-    els.sendBtn.textContent = '停止';
+    setBtnContent(els.sendBtn, 'square', '停止');
     els.sendBtn.disabled = false;
     els.sendBtn.classList.add('stopping');
   }
@@ -228,13 +236,13 @@ function updateModelSelectLabels() {
 function updateWorkspaceButton(workspacePath) {
   state.workspacePath = workspacePath || '';
   if (!workspacePath) {
-    els.pickWorkspaceBtn.textContent = '📂 选择工作区';
+    setBtnContent(els.pickWorkspaceBtn, 'folder', '选择工作区');
     els.pickWorkspaceBtn.title = '弹出系统文件夹选择框切换本地工作区';
     return;
   }
   const folderName = workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath;
   const hasRules = Boolean(state.projectRulesText);
-  els.pickWorkspaceBtn.textContent = hasRules ? `📂 ${folderName} · .claude` : `📂 ${folderName}`;
+  setBtnContent(els.pickWorkspaceBtn, 'folder', hasRules ? `${folderName} · .claude` : folderName);
   els.pickWorkspaceBtn.title = `当前工作区: ${workspacePath}${hasRules ? '（已自动加载 CLAUDE.md / .claude/ 规范）' : ''}（点击切换）`;
 }
 
@@ -332,7 +340,7 @@ function renderAttachedFiles() {
     chip.className = 'file-chip';
     chip.textContent = f.isBinary ? `📎 ${f.name} (附件)` : `📄 ${f.name}`;
     const rm = document.createElement('button');
-    rm.textContent = '✕';
+    rm.innerHTML = iconSvg('x');
     rm.title = '移除';
     rm.addEventListener('click', () => {
       state.attachedFiles.splice(idx, 1);
@@ -417,7 +425,7 @@ function renderHistory() {
 
     const del = document.createElement('button');
     del.className = 'history-del';
-    del.textContent = '✕';
+    del.innerHTML = iconSvg('x');
     del.title = '删除对话';
     del.addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -674,11 +682,11 @@ function renderToolPanel(conv) {
       tcActions.className = 'tool-card-actions';
       const approveBtn = document.createElement('button');
       approveBtn.className = 'btn-approve';
-      approveBtn.textContent = '允许执行';
+      setBtnContent(approveBtn, 'check', '允许执行');
       approveBtn.addEventListener('click', () => handleToolDecision(conv, m, tcIdx, true));
       const rejectBtn = document.createElement('button');
       rejectBtn.className = 'btn-reject';
-      rejectBtn.textContent = '拒绝';
+      setBtnContent(rejectBtn, 'x', '拒绝');
       rejectBtn.addEventListener('click', () => handleToolDecision(conv, m, tcIdx, false));
       tcActions.append(approveBtn, rejectBtn);
       card.appendChild(tcActions);
@@ -845,7 +853,7 @@ function renderMessages() {
 
       const approvePlanBtn = document.createElement('button');
       approvePlanBtn.className = 'btn-approve';
-      approvePlanBtn.textContent = '✅ 批准计划并开始执行';
+      setBtnContent(approvePlanBtn, 'check', '批准计划并开始执行');
       approvePlanBtn.addEventListener('click', async () => {
         m.planApproved = true;
         els.planModeToggle.checked = false;
@@ -856,7 +864,7 @@ function renderMessages() {
 
       const revisePlanBtn = document.createElement('button');
       revisePlanBtn.className = 'btn-secondary btn-sm';
-      revisePlanBtn.textContent = '✏️ 批注/调整计划';
+      setBtnContent(revisePlanBtn, 'pen-line', '批注/调整计划');
       revisePlanBtn.addEventListener('click', () => {
         els.promptInput.value = '请调整上述计划：';
         els.promptInput.focus();
@@ -873,12 +881,12 @@ function renderMessages() {
 
       const copyBtn = document.createElement('button');
       copyBtn.className = 'action-link';
-      copyBtn.textContent = '复制';
+      setBtnContent(copyBtn, 'copy', '复制');
       copyBtn.addEventListener('click', () => {
         const { cleanContent } = extractThinkBlock(m.content || '', m.reasoning || '');
         navigator.clipboard.writeText(cleanContent || m.content || '');
-        copyBtn.textContent = '已复制';
-        setTimeout(() => (copyBtn.textContent = '复制'), 1200);
+        setBtnContent(copyBtn, 'check', '已复制');
+        setTimeout(() => setBtnContent(copyBtn, 'copy', '复制'), 1200);
       });
 
       const retrySel = document.createElement('select');
