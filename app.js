@@ -119,6 +119,10 @@ const els = {
   leftSidebar: document.getElementById('leftSidebar'),
   hideSidebarBtn: document.getElementById('hideSidebarBtn'),
   showSidebarBtn: document.getElementById('showSidebarBtn'),
+  toolPanelPreview: document.getElementById('toolPanelPreview'),
+  previewPath: document.getElementById('previewPath'),
+  previewBody: document.getElementById('previewBody'),
+  previewBackBtn: document.getElementById('previewBackBtn'),
   bridgeMode: document.getElementById('bridgeMode'),
   bridgeUrl: document.getElementById('bridgeUrl'),
   bridgeToken: document.getElementById('bridgeToken'),
@@ -591,6 +595,27 @@ function setSidebarOpen(open) {
   applySidebarOpen();
 }
 
+// 点工具卡片里的文件路径：右栏切到文件本身的当前内容预览
+async function openFilePreview(path) {
+  setToolPanelOpen(true);
+  els.toolPanelList.classList.add('hidden');
+  els.toolPanelPreview.classList.remove('hidden');
+  els.previewPath.textContent = path;
+  els.previewBody.textContent = '读取中…';
+  try {
+    const res = await executeBridgeTool(state.settings.bridge, { tool: 'read_file', path });
+    els.previewBody.textContent =
+      typeof res?.content === 'string' ? res.content : JSON.stringify(res, null, 2);
+  } catch (e) {
+    els.previewBody.textContent = `读取失败：${e.message || e}`;
+  }
+}
+
+function closeFilePreview() {
+  els.toolPanelPreview.classList.add('hidden');
+  els.toolPanelList.classList.remove('hidden');
+}
+
 function setToolPanelOpen(open) {
   state.toolPanelOpen = open;
   localStorage.setItem('hubToolPanelOpen', open ? '1' : '0');
@@ -623,7 +648,17 @@ function renderToolPanel(conv) {
     if (tc.status === 'pending' || tc.status === 'error') card.open = true;
     const header = document.createElement('summary');
     header.className = 'tool-card-header';
-    header.textContent = `🛠️ ${tc.call.tool} ${tc.call.path || tc.call.command || ''}`;
+    header.textContent = `🛠️ ${tc.call.tool} `;
+    if (tc.call.path) {
+      const link = document.createElement('span');
+      link.className = 'tool-file-link';
+      link.textContent = tc.call.path;
+      link.title = '点击预览文件当前内容';
+      link.addEventListener('click', (e) => { e.preventDefault(); openFilePreview(tc.call.path); });
+      header.appendChild(link);
+    } else if (tc.call.command) {
+      header.appendChild(document.createTextNode(tc.call.command));
+    }
     const badge = document.createElement('span');
     badge.className = 'tool-status-badge';
     badge.textContent =
@@ -1681,6 +1716,7 @@ function bindEvents() {
 
   setupColumnResizers();
   applySidebarOpen();
+  els.previewBackBtn.addEventListener('click', closeFilePreview);
   els.hideSidebarBtn.addEventListener('click', () => setSidebarOpen(false));
   els.showSidebarBtn.addEventListener('click', () => setSidebarOpen(true));
   els.toggleToolPanelBtn.addEventListener('click', () => setToolPanelOpen(!state.toolPanelOpen));
