@@ -68,6 +68,9 @@
           <button id="pickWorkspaceBtn" class="btn-secondary btn-sm" title="弹出系统文件夹选择框切换本地工作区">
             📂 选择工作区
           </button>
+          <button id="toggleToolPanelBtn" class="btn-secondary btn-sm" title="显示/隐藏右侧工具调用栏">
+            🛠️ 工具栏
+          </button>
         </div>
 
         <div class="status-pills" id="statusPills">
@@ -122,6 +125,15 @@
         </div>
       </footer>
     </main>
+
+    <!-- 右侧工具调用栏：可隐藏/保持展开 -->
+    <aside class="tool-panel hidden" id="toolPanel">
+      <div class="tool-panel-header">
+        <span>🛠️ 工具调用</span>
+        <button id="closeToolPanelBtn" class="btn-icon" title="隐藏工具栏">✕</button>
+      </div>
+      <div class="tool-panel-list" id="toolPanelList"></div>
+    </aside>
   </div>
 
   <!-- 设置弹窗 -->

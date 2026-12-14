@@ -66,7 +66,8 @@ const state = {
   workspacePath: '',
   isToolRunning: false,
   showHiddenContext: false,
-  stopRequested: false
+  stopRequested: false,
+  toolPanelOpen: localStorage.getItem('hubToolPanelOpen') === '1'
 };
 
 const els = {
@@ -108,6 +109,10 @@ const els = {
   agentModeToggle: document.getElementById('agentModeToggle'),
   planModeToggle: document.getElementById('planModeToggle'),
   pickWorkspaceBtn: document.getElementById('pickWorkspaceBtn'),
+  toggleToolPanelBtn: document.getElementById('toggleToolPanelBtn'),
+  toolPanel: document.getElementById('toolPanel'),
+  toolPanelList: document.getElementById('toolPanelList'),
+  closeToolPanelBtn: document.getElementById('closeToolPanelBtn'),
   bridgeMode: document.getElementById('bridgeMode'),
   bridgeUrl: document.getElementById('bridgeUrl'),
   bridgeToken: document.getElementById('bridgeToken'),
@@ -526,6 +531,67 @@ function patchStreamingMessage(m) {
   }
   fillAssistantBubble(wrap, m);
   els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+  renderToolPanel(conv);
+}
+
+function setToolPanelOpen(open) {
+  state.toolPanelOpen = open;
+  localStorage.setItem('hubToolPanelOpen', open ? '1' : '0');
+  els.toolPanel.classList.toggle('hidden', !open);
+  if (open) renderToolPanel(getActiveConv());
+}
+
+// 右侧工具栏：列出当前会话全部工具调用，可隐藏/保持展开（状态持久化）
+function renderToolPanel(conv) {
+  els.toolPanel.classList.toggle('hidden', !state.toolPanelOpen);
+  if (!state.toolPanelOpen) return;
+  const list = els.toolPanelList;
+  list.innerHTML = '';
+  const items = [];
+  (conv?.messages || []).forEach((m) => {
+    (m.toolCalls || []).forEach((tc, tcIdx) => items.push({ m, tc, tcIdx }));
+  });
+  if (items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'tool-panel-empty';
+    empty.textContent = '当前会话还没有工具调用。开启本地 Agent 后，模型读写文件、执行命令的记录会出现在这里。';
+    list.appendChild(empty);
+    return;
+  }
+  items.forEach(({ m, tc, tcIdx }) => {
+    const card = document.createElement('details');
+    card.className = 'tool-card';
+    if (tc.status === 'pending' || tc.status === 'error') card.open = true;
+    const header = document.createElement('summary');
+    header.className = 'tool-card-header';
+    header.textContent = `🛠️ ${tc.call.tool} ${tc.call.path || tc.call.command || ''}`;
+    const badge = document.createElement('span');
+    badge.className = 'tool-status-badge';
+    badge.textContent =
+      tc.status === 'done' ? '✅ 已执行' : tc.status === 'rejected' ? '⛔ 已拒绝' : tc.status === 'error' ? '❌ 失败' : '⏳ 待确认';
+    header.appendChild(badge);
+    card.appendChild(header);
+    const body = document.createElement('div');
+    body.className = 'tool-card-body';
+    body.textContent = tc.result || JSON.stringify(tc.call, null, 2);
+    card.appendChild(body);
+    if (tc.status === 'pending') {
+      const tcActions = document.createElement('div');
+      tcActions.className = 'tool-card-actions';
+      const approveBtn = document.createElement('button');
+      approveBtn.className = 'btn-approve';
+      approveBtn.textContent = '允许执行';
+      approveBtn.addEventListener('click', () => handleToolDecision(conv, m, tcIdx, true));
+      const rejectBtn = document.createElement('button');
+      rejectBtn.className = 'btn-reject';
+      rejectBtn.textContent = '拒绝';
+      rejectBtn.addEventListener('click', () => handleToolDecision(conv, m, tcIdx, false));
+      tcActions.append(approveBtn, rejectBtn);
+      card.appendChild(tcActions);
+    }
+    list.appendChild(card);
+  });
+  list.scrollTop = list.scrollHeight;
 }
 
 function renderMessages() {
@@ -533,6 +599,7 @@ function renderMessages() {
   if (!conv || conv.messages.length === 0) {
     els.welcomeView.classList.remove('hidden');
     els.messagesContainer.innerHTML = '';
+    renderToolPanel(conv);
     return;
   }
 
@@ -622,53 +689,20 @@ function renderMessages() {
     }
 
     if (Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
-      m.toolCalls.forEach((tc, tcIdx) => {
-        const card = document.createElement('details');
-        card.className = 'tool-card';
-        // 已完成/已拒绝的工具卡片默认折叠成一行，避免读多个文件时占满屏幕；
-        // 待确认和失败的保持展开。
-        if (tc.status === 'pending' || tc.status === 'error') card.open = true;
-
-        const header = document.createElement('summary');
-        header.className = 'tool-card-header';
-        header.textContent = `🛠️ ${tc.call.tool} ${tc.call.path || tc.call.command || ''}`;
-
-        const badge = document.createElement('span');
-        badge.className = 'tool-status-badge';
-        badge.textContent =
-          tc.status === 'done' ? '✅ 已执行' : tc.status === 'rejected' ? '⛔ 已拒绝' : tc.status === 'error' ? '❌ 失败' : '⏳ 待确认';
-        header.appendChild(badge);
-        card.appendChild(header);
-
-        const body = document.createElement('div');
-        body.className = 'tool-card-body';
-        if (tc.result) {
-          body.textContent = tc.result;
-        } else {
-          body.textContent = JSON.stringify(tc.call, null, 2);
-        }
-        card.appendChild(body);
-
-        if (tc.status === 'pending') {
-          const tcActions = document.createElement('div');
-          tcActions.className = 'tool-card-actions';
-
-          const approveBtn = document.createElement('button');
-          approveBtn.className = 'btn-approve';
-          approveBtn.textContent = '允许执行';
-          approveBtn.addEventListener('click', () => handleToolDecision(conv, m, tcIdx, true));
-
-          const rejectBtn = document.createElement('button');
-          rejectBtn.className = 'btn-reject';
-          rejectBtn.textContent = '拒绝';
-          rejectBtn.addEventListener('click', () => handleToolDecision(conv, m, tcIdx, false));
-
-          tcActions.append(approveBtn, rejectBtn);
-          card.appendChild(tcActions);
-        }
-
-        wrap.appendChild(card);
+      const counts = {};
+      let pendingCount = 0;
+      m.toolCalls.forEach((tc) => {
+        counts[tc.call.tool] = (counts[tc.call.tool] || 0) + 1;
+        if (tc.status === 'pending') pendingCount += 1;
       });
+      const line = document.createElement('button');
+      line.className = 'tool-summary-line';
+      line.textContent =
+        `🛠️ ${m.toolCalls.length} 个工具调用（${Object.entries(counts).map(([t, n]) => `${t}×${n}`).join('、')}）` +
+        (pendingCount ? ` · ⏳ ${pendingCount} 个待确认` : '') +
+        ' · 在右侧工具栏查看';
+      line.addEventListener('click', () => setToolPanelOpen(true));
+      wrap.appendChild(line);
     }
 
     const allToolsDone = !m.toolCalls || m.toolCalls.every((t) => t.status !== 'pending');
@@ -1586,6 +1620,8 @@ function bindEvents() {
     setTimeout(() => (els.copyInstallCmdBtn.textContent = '复制安装命令'), 1200);
   });
 
+  els.toggleToolPanelBtn.addEventListener('click', () => setToolPanelOpen(!state.toolPanelOpen));
+  els.closeToolPanelBtn.addEventListener('click', () => setToolPanelOpen(false));
   els.pickWorkspaceBtn.addEventListener('click', async () => {
     try {
       const res = await callNative('pick_workspace');
