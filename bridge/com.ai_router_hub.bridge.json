@@ -1,0 +1,9 @@
+{
+    "name":  "com.ai_router_hub.bridge",
+    "description":  "AI Router Hub Native Messaging Host",
+    "path":  "C:\\MuseShare\\antigravity-workspace\\ai-router-ext\\bridge\\native_host.bat",
+    "type":  "stdio",
+    "allowed_origins":  [
+                            "chrome-extension://imbchnikiahbblbcnmgebjmeeoabljdb/"
+                        ]
+}

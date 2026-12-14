@@ -1,0 +1,70 @@
+{
+  "manifest_version": 3,
+  "name": "AI Router Hub",
+  "version": "1.2.7",
+  "description": "统一单框 AI 聚合工作台：Auto 智能路由 + GPT/Claude/Gemini/Grok 网页额度 + DeepSeek/Qwen 直连 API + 所有 AI 共享同一本地工作区（STATE/LOG 交接）",
+  "permissions": [
+    "storage",
+    "tabs",
+    "scripting",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://chatgpt.com/*",
+    "https://claude.ai/*",
+    "https://gemini.google.com/*",
+    "https://grok.com/*",
+    "https://*/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "action": {
+    "default_title": "打开 AI Router Hub"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*"
+      ],
+      "js": [
+        "adapters/common.js",
+        "adapters/chatgpt.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://claude.ai/*"
+      ],
+      "js": [
+        "adapters/common.js",
+        "adapters/claude.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "adapters/common.js",
+        "adapters/gemini.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://grok.com/*"
+      ],
+      "js": [
+        "adapters/common.js",
+        "adapters/grok.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

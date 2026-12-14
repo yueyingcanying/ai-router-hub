@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Router Hub — 统一智能工作台</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <div class="layout">
+    <!-- 左侧历史会话栏 -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-icon">◈</span>
+          <span>AI Router Hub</span>
+        </div>
+        <button id="newChatBtn" class="btn-primary btn-sm" title="新建对话">+ 新对话</button>
+      </div>
+
+      <div class="history-list" id="historyList"></div>
+
+      <div class="sidebar-footer">
+        <button id="initTabsBtn" class="btn-ghost btn-full" title="在后台静默打开 GPT / Claude / Gemini / Grok 标签页">
+          ⚡ 后台预热网页端
+        </button>
+        <button id="openSettingsBtn" class="btn-ghost btn-full">
+          ⚙️ API、路由与谷歌账号设置
+        </button>
+      </div>
+    </aside>
+
+    <!-- 主聊天区 -->
+    <main class="main">
+      <!-- 顶栏：模型选择 + 各家实时状态 -->
+      <header class="topbar">
+        <div class="model-picker-wrap">
+          <label for="modelSelect" class="sr-only">选择模型</label>
+          <select id="modelSelect" class="model-select">
+            <option value="auto">✨ Auto（智能评估并精准路由）</option>
+            <optgroup label="直连开放 API（稳定快速）">
+              <option value="deepseek-api">DeepSeek · deepseek-v4.1-flash</option>
+              <option value="qwen-api">通义千问 · qwen4-max</option>
+              <option value="minimax-api">MiniMax · MiniMax-M4</option>
+            </optgroup>
+            <optgroup label="网页端免费额度（后台标签页）">
+              <option value="claude-web">Claude (网页端)</option>
+              <option value="gpt-web">ChatGPT (网页端)</option>
+              <option value="gemini-web">Gemini (网页端)</option>
+              <option value="grok-web">Grok (网页端)</option>
+            </optgroup>
+          </select>
+          <select id="personaSelect" class="model-select" title="调整模型回答风格（类似 Claude 桌面端 / Claude Code 终端提示词）">
+            <option value="default">🎭 默认风格</option>
+            <option value="claude-desktop">🖥️ Claude 桌面端风格</option>
+            <option value="claude-code">⌨️ Claude Code 终端风格</option>
+            <option value="concise">⚡ 极简直给</option>
+          </select>
+          <span id="routeHint" class="route-hint">将自动分析问题类型并分配最佳可用模型</span>
+          <label class="agent-toggle" title="开启后，模型可读写你授权的本地工作区文件并执行命令">
+            <input type="checkbox" id="agentModeToggle" />
+            <span>🛠️ 本地 Agent</span>
+          </label>
+          <label class="agent-toggle" title="先只读调研并输出修改计划，等你批准后再动手改文件">
+            <input type="checkbox" id="planModeToggle" />
+            <span>📋 Plan 模式</span>
+          </label>
+          <button id="pickWorkspaceBtn" class="btn-secondary btn-sm" title="弹出系统文件夹选择框切换本地工作区">
+            📂 选择工作区
+          </button>
+        </div>
+
+        <div class="status-pills" id="statusPills">
+          <!-- 动态渲染 6 个模型的在线状态胶囊 -->
+        </div>
+      </header>
+
+      <!-- 消息流 -->
+      <section class="chat-scroll" id="chatScroll">
+        <div class="welcome" id="welcomeView">
+          <div class="welcome-badge">Auto 智能路由 · 多模型单框工作台</div>
+          <h1>一个提问框，聚合全网大模型实力</h1>
+          <p class="welcome-sub">
+            默认 <strong>Auto 模式</strong>会实时识别你的问题类型（代码调试、深度推理、长文总结、中文写作等），并优先投喂给最擅长且当前可用的模型；也可随时在顶部手动指定模型。
+          </p>
+          <div class="quick-prompts">
+            <button class="quick-chip" data-prompt="帮我用 Python 写一个支持异步并发和指数退避重试的 HTTP 请求器，并解释关键设计。">
+              💻 代码工程（自动倾向 Claude / DeepSeek）
+            </button>
+            <button class="quick-chip" data-prompt="从系统架构、并发一致性、成本三个维度，对比分析微服务与模块化单体的适用边界。">
+              🧠 深度推理（自动倾向 GPT / DeepSeek）
+            </button>
+            <button class="quick-chip" data-prompt="请帮我润色一段年度工作总结，要求专业克制、重点突出量化成果与跨团队协作：">
+              ✍️ 中文润色（自动倾向 Qwen / DeepSeek）
+            </button>
+            <button class="quick-chip" data-prompt="请总结以下长文档的核心论点、关键数据与潜在风险，并列出 3 条行动建议：">
+              📄 长文总结（自动倾向 Gemini / Qwen）
+            </button>
+          </div>
+        </div>
+
+        <div class="messages" id="messagesContainer"></div>
+      </section>
+
+      <!-- 底部输入区 -->
+      <footer class="composer-wrap">
+        <div id="attachedFilesBar" class="attached-files hidden"></div>
+        <div class="composer">
+          <input type="file" id="filePickerInput" multiple class="hidden" />
+          <button id="attachFileBtn" class="btn-secondary btn-sm" title="直接选取本地文件附带到本次提问中">📎 选文件</button>
+          <textarea
+            id="promptInput"
+            rows="1"
+            placeholder="输入你的问题...（Enter 发送，Shift+Enter 换行）"
+          ></textarea>
+          <div class="composer-actions">
+            <button id="sendBtn" class="btn-send" title="发送 / 停止">发送</button>
+          </div>
+        </div>
+        <div class="composer-foot">
+          <span>本地历史仅保存在当前 Chrome 配置文件中；切换 Chrome 谷歌账号配置即自动隔离全部网页登录态。</span>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>设置：开放 API、Auto 路由权重与谷歌账号</h2>
+        <button id="closeSettingsBtn" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-section">
+          <h3>1. 国内直连开放 API（DeepSeek / 通义千问 / MiniMax）</h3>
+          <div class="form-grid">
+            <div class="form-card">
+              <div class="form-card-title">DeepSeek API</div>
+              <label>API Key
+                <input type="password" id="deepseekKey" placeholder="sk-..." />
+              </label>
+              <label>Base URL
+                <input type="text" id="deepseekBase" />
+              </label>
+              <label>模型 ID
+                <input type="text" id="deepseekModel" />
+              </label>
+            </div>
+            <div class="form-card">
+              <div class="form-card-title">通义千问 Qwen API（兼容 OpenAI）</div>
+              <label>API Key
+                <input type="password" id="qwenKey" placeholder="sk-..." />
+              </label>
+              <label>Base URL
+                <input type="text" id="qwenBase" />
+              </label>
+              <label>模型 ID
+                <input type="text" id="qwenModel" />
+              </label>
+            </div>
+            <div class="form-card">
+              <div class="form-card-title">MiniMax API（千问 MaaS 按量付费）</div>
+              <label>API Key
+                <input type="password" id="minimaxKey" placeholder="sk-..." />
+              </label>
+              <label>Base URL
+                <input type="text" id="minimaxBase" />
+              </label>
+              <label>模型 ID
+                <input type="text" id="minimaxModel" />
+              </label>
+            </div>
+
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>2. 谷歌账号与网页端登录态切换</h3>
+          <p class="hint-text">
+            • <strong>最推荐方式（Chrome 多配置文件）</strong>：在 Chrome 右上角为每个谷歌账号建一个独立个人资料（Profile）。切换 Profile 后，Gemini、ChatGPT、Claude 的谷歌登录态及本扩展历史记录会<strong>立刻全套切换</strong>，互不干扰。<br />
+            • <strong>同窗口内切换谷歌账号</strong>：Gemini 会随谷歌网页账号自动变化；ChatGPT / Claude 需在对应标签页退出后重新点击“Continue with Google”。可点击下方按钮快速打开或刷新三家标签页：
+          </p>
+          <div class="account-actions">
+            <button id="openAllTabsBtn" class="btn-secondary btn-sm">打开/查看 GPT·Claude·Gemini·Grok 标签页</button>
+            <button id="reloadAllTabsBtn" class="btn-secondary btn-sm">刷新全部网页端标签页</button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>3. Auto 智能路由优先级（逗号分隔，排在前面的优先）</h3>
+          <p class="hint-text">可用标识：<code>claude-web</code>, <code>gpt-web</code>, <code>gemini-web</code>, <code>grok-web</code>, <code>deepseek-api</code>, <code>qwen-api</code>, <code>minimax-api</code></p>
+          <div class="route-rules-grid">
+            <label>💻 代码与工程 (coding)
+              <input type="text" id="ruleCoding" />
+            </label>
+            <label>🧠 深度推理与数学 (reasoning)
+              <input type="text" id="ruleReasoning" />
+            </label>
+            <label>📄 长文本与资料总结 (long_context)
+              <input type="text" id="ruleLong" />
+            </label>
+            <label>✍️ 中文写作与润色 (chinese_writing)
+              <input type="text" id="ruleChinese" />
+            </label>
+            <label>💬 日常通用 (general)
+              <input type="text" id="ruleGeneral" />
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>4. 本地工作区桥接（Chrome Native Messaging 自动拉起）</h3>
+          <p class="hint-text">
+            首次使用只需在 PowerShell 运行一次安装脚本绑定扩展 ID，之后在页面点击 <strong>📂 选择工作区</strong> 即可自动拉起本地脚本：<br />
+            <code id="nativeInstallCmd"></code>
+          </p>
+          <div class="account-actions" style="margin-bottom: 12px; align-items: center;">
+            <button id="copyInstallCmdBtn" class="btn-secondary btn-sm">复制安装命令</button>
+            <button id="testBridgeBtn" class="btn-secondary btn-sm">测试连接</button>
+            <span id="bridgeTestResult" class="hint-text" style="margin: 0;"></span>
+          </div>
+          <label class="inline-check" style="margin-bottom: 10px;">
+            <input type="checkbox" id="autoApproveWrites" />
+            <span>自动允许文件写入/编辑（无需每次点击确认；终端命令仍需手动确认）</span>
+          </label>
+          <details>
+            <summary class="hint-text" style="cursor: pointer;">高级：自定义附加系统提示词 / 改用本地 HTTP Bridge 模式</summary>
+            <label style="margin-top: 8px;">附加系统提示词（会追加在所选风格预设之后，留空则仅用预设）
+              <textarea id="customSystemPrompt" rows="3" placeholder="例如：始终用中文回答；代码注释保持英文..."></textarea>
+            </label>
+            <div class="form-grid" style="margin-top: 8px;">
+              <label>连接模式
+                <select id="bridgeMode" class="model-select">
+                  <option value="native">Native Messaging（推荐，自动拉起）</option>
+                  <option value="http">HTTP Bridge（手动运行 bridge.py）</option>
+                </select>
+              </label>
+              <label>Bridge 服务地址
+                <input type="text" id="bridgeUrl" placeholder="http://127.0.0.1:18765" />
+              </label>
+              <label>访问 Token
+                <input type="password" id="bridgeToken" placeholder="HTTP 模式填写" />
+              </label>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="saveSettingsBtn" class="btn-primary">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

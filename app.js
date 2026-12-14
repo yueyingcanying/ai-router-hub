@@ -1,0 +1,1680 @@
+import {
+  DEFAULT_ROUTE_RULES,
+  PROVIDER_LABELS,
+  selectBestProvider
+} from './router.js';
+import { streamOpenAICompatible } from './api-client.js';
+import {
+  AGENT_SYSTEM_PROMPT,
+  PLAN_SYSTEM_PROMPT,
+  callBridge,
+  callNative,
+  defangToolTags,
+  executeBridgeTool,
+  hasToolCallTag,
+  isProtectedToolPath,
+  parseToolCalls
+} from './bridge-client.js';
+import { buildCombinedSystemPrompt } from './personas.js';
+
+const MAX_TOOL_ROUNDS = 8;
+const TOOL_RESULT_MODEL_CAP = 20000;
+const TOOL_RESULT_STORE_CAP = 20000;
+const WEB_FEEDBACK_CAP = 8000;
+const BINARY_FILE_RE = /\.(png|jpe?g|gif|webp|bmp|ico|pdf|zip|rar|7z|gz|exe|dll|woff2?|mp3|mp4|mov|avi|bin|wasm)$/i;
+
+const DEFAULT_SETTINGS = {
+  deepseek: {
+    apiKey: '',
+    baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1',
+    model: 'deepseek-v4.1-flash'
+  },
+  qwen: {
+    apiKey: '',
+    baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1',
+    model: 'qwen4-max'
+  },
+  minimax: {
+    apiKey: '',
+    baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1',
+    model: 'MiniMax/MiniMax-M4'
+  },
+  bridge: {
+    mode: 'native',
+    url: 'http://127.0.0.1:18765',
+    token: '',
+    autoApproveWrites: false
+  },
+  persona: 'default',
+  customSystemPrompt: '',
+  routeRules: { ...DEFAULT_ROUTE_RULES }
+};
+
+const state = {
+  settings: structuredClone(DEFAULT_SETTINGS),
+  conversations: [],
+  activeConvId: null,
+  webStatuses: {},
+  isGenerating: false,
+  activeAbortController: null,
+  pendingWebRequests: new Map(),
+  projectRulesText: '',
+  projectCommands: [],
+  attachedFiles: [],
+  hubPort: null,
+  currentWebProviderId: null,
+  workspacePath: '',
+  isToolRunning: false,
+  showHiddenContext: false,
+  stopRequested: false
+};
+
+const els = {
+  historyList: document.getElementById('historyList'),
+  newChatBtn: document.getElementById('newChatBtn'),
+  initTabsBtn: document.getElementById('initTabsBtn'),
+  openSettingsBtn: document.getElementById('openSettingsBtn'),
+  modelSelect: document.getElementById('modelSelect'),
+  personaSelect: document.getElementById('personaSelect'),
+  routeHint: document.getElementById('routeHint'),
+  statusPills: document.getElementById('statusPills'),
+  chatScroll: document.getElementById('chatScroll'),
+  welcomeView: document.getElementById('welcomeView'),
+  messagesContainer: document.getElementById('messagesContainer'),
+  promptInput: document.getElementById('promptInput'),
+  sendBtn: document.getElementById('sendBtn'),
+  attachFileBtn: document.getElementById('attachFileBtn'),
+  filePickerInput: document.getElementById('filePickerInput'),
+  attachedFilesBar: document.getElementById('attachedFilesBar'),
+  settingsModal: document.getElementById('settingsModal'),
+  closeSettingsBtn: document.getElementById('closeSettingsBtn'),
+  saveSettingsBtn: document.getElementById('saveSettingsBtn'),
+  openAllTabsBtn: document.getElementById('openAllTabsBtn'),
+  reloadAllTabsBtn: document.getElementById('reloadAllTabsBtn'),
+  deepseekKey: document.getElementById('deepseekKey'),
+  deepseekBase: document.getElementById('deepseekBase'),
+  deepseekModel: document.getElementById('deepseekModel'),
+  qwenKey: document.getElementById('qwenKey'),
+  qwenBase: document.getElementById('qwenBase'),
+  qwenModel: document.getElementById('qwenModel'),
+  minimaxKey: document.getElementById('minimaxKey'),
+  minimaxBase: document.getElementById('minimaxBase'),
+  minimaxModel: document.getElementById('minimaxModel'),
+  ruleCoding: document.getElementById('ruleCoding'),
+  ruleReasoning: document.getElementById('ruleReasoning'),
+  ruleLong: document.getElementById('ruleLong'),
+  ruleChinese: document.getElementById('ruleChinese'),
+  ruleGeneral: document.getElementById('ruleGeneral'),
+  agentModeToggle: document.getElementById('agentModeToggle'),
+  planModeToggle: document.getElementById('planModeToggle'),
+  pickWorkspaceBtn: document.getElementById('pickWorkspaceBtn'),
+  bridgeMode: document.getElementById('bridgeMode'),
+  bridgeUrl: document.getElementById('bridgeUrl'),
+  bridgeToken: document.getElementById('bridgeToken'),
+  autoApproveWrites: document.getElementById('autoApproveWrites'),
+  testBridgeBtn: document.getElementById('testBridgeBtn'),
+  bridgeTestResult: document.getElementById('bridgeTestResult'),
+  nativeInstallCmd: document.getElementById('nativeInstallCmd'),
+  copyInstallCmdBtn: document.getElementById('copyInstallCmdBtn'),
+  customSystemPrompt: document.getElementById('customSystemPrompt')
+};
+
+function connectHubPort() {
+  try {
+    state.hubPort?.disconnect();
+  } catch {
+    /* ignore */
+  }
+  const port = chrome.runtime.connect({ name: 'hub' });
+  state.hubPort = port;
+  port.onMessage.addListener(handleHubStream);
+  port.onDisconnect.addListener(() => {
+    state.hubPort = null;
+    setTimeout(connectHubPort, 400);
+  });
+}
+
+function handleHubStream(msg) {
+  if (msg.type === 'STREAM_CHUNK') {
+    const handler = state.pendingWebRequests.get(msg.requestId);
+    if (!handler) return;
+    if (!msg.done && msg.text === handler.lastText) return;
+    handler.lastText = msg.text;
+    handler.onChunk(msg.text, Boolean(msg.done), {
+      partial: Boolean(msg.partial),
+      threadUrl: msg.threadUrl || ''
+    });
+  } else if (msg.type === 'STREAM_ERROR') {
+    const handler = state.pendingWebRequests.get(msg.requestId);
+    if (handler) handler.onError(msg.message, Boolean(msg.needsUserAction));
+  }
+}
+
+function setGenerating(on) {
+  state.isGenerating = on;
+  if (!on) {
+    state.activeAbortController = null;
+    state.currentWebProviderId = null;
+    els.sendBtn.textContent = '发送';
+    els.sendBtn.disabled = false;
+    els.sendBtn.classList.remove('stopping');
+  } else {
+    els.sendBtn.textContent = '停止';
+    els.sendBtn.disabled = false;
+    els.sendBtn.classList.add('stopping');
+  }
+}
+
+async function stopGeneration() {
+  state.stopRequested = true;
+  try {
+    state.activeAbortController?.abort();
+  } catch {
+    /* ignore */
+  }
+  const webIds = [...state.pendingWebRequests.keys()];
+  const providerId = state.currentWebProviderId;
+  for (const requestId of webIds) {
+    const handler = state.pendingWebRequests.get(requestId);
+    if (handler?.cancel) handler.cancel();
+    chrome.runtime.sendMessage({ type: 'STOP_WEB_WATCH', providerId, requestId });
+  }
+}
+
+async function init() {
+  connectHubPort();
+  await loadStorage();
+  els.personaSelect.value = state.settings.persona || 'default';
+  updateModelSelectLabels();
+  renderHistory();
+  renderMessages();
+  await refreshStatuses();
+  if (state.settings.bridge?.mode !== 'http') {
+    callNative('health')
+      .then((res) => {
+        updateWorkspaceButton(res.workspace);
+        if (res.workspace) return loadProjectRules();
+      })
+      .catch(() => {});
+  }
+  setInterval(refreshStatuses, 4000);
+  bindEvents();
+}
+
+function updateModelSelectLabels() {
+  const ds = els.modelSelect.querySelector('option[value="deepseek-api"]');
+  const qw = els.modelSelect.querySelector('option[value="qwen-api"]');
+  const mm = els.modelSelect.querySelector('option[value="minimax-api"]');
+  if (ds) ds.textContent = `DeepSeek · ${state.settings.deepseek.model || 'deepseek'}`;
+  if (qw) qw.textContent = `通义千问 · ${state.settings.qwen.model || 'qwen'}`;
+  if (mm) mm.textContent = `MiniMax · ${state.settings.minimax.model || 'MiniMax-M4'}`;
+}
+
+function updateWorkspaceButton(workspacePath) {
+  state.workspacePath = workspacePath || '';
+  if (!workspacePath) {
+    els.pickWorkspaceBtn.textContent = '📂 选择工作区';
+    els.pickWorkspaceBtn.title = '弹出系统文件夹选择框切换本地工作区';
+    return;
+  }
+  const folderName = workspacePath.split(/[\\/]/).filter(Boolean).pop() || workspacePath;
+  const hasRules = Boolean(state.projectRulesText);
+  els.pickWorkspaceBtn.textContent = hasRules ? `📂 ${folderName} · .claude` : `📂 ${folderName}`;
+  els.pickWorkspaceBtn.title = `当前工作区: ${workspacePath}${hasRules ? '（已自动加载 CLAUDE.md / .claude/ 规范）' : ''}（点击切换）`;
+}
+
+async function getWorkspaceTreeHint() {
+  try {
+    const res = await executeBridgeTool(state.settings.bridge, { tool: 'list_dir', path: '.' });
+    const entries = (res.entries || []).slice(0, 50);
+    if (entries.length === 0) return '';
+    const lines = entries.map((e) => `- ${e.name}${e.type === 'dir' ? '/' : ''}`);
+    return `【当前工作区根目录文件列表】\n${lines.join('\n')}`;
+  } catch {
+    return '';
+  }
+}
+
+async function loadProjectRules() {
+  if (state.settings.bridge?.mode === 'http') {
+    state.projectRulesText = '';
+    state.projectCommands = [];
+    return;
+  }
+  try {
+    const res = await callNative('load_project_rules');
+    state.projectRulesText = res.rulesText || '';
+    state.projectCommands = Array.isArray(res.commands) ? res.commands : [];
+    if (state.workspacePath) updateWorkspaceButton(state.workspacePath);
+  } catch {
+    state.projectRulesText = '';
+    state.projectCommands = [];
+  }
+}
+
+async function loadStorage() {
+  const data = await chrome.storage.local.get(['settings', 'conversations', 'activeConvId']);
+  if (data.settings) {
+    state.settings = {
+      deepseek: { ...DEFAULT_SETTINGS.deepseek, ...data.settings.deepseek },
+      qwen: { ...DEFAULT_SETTINGS.qwen, ...data.settings.qwen },
+      minimax: { ...DEFAULT_SETTINGS.minimax, ...data.settings.minimax },
+      bridge: { ...DEFAULT_SETTINGS.bridge, ...data.settings.bridge },
+      persona: data.settings.persona || 'default',
+      customSystemPrompt: data.settings.customSystemPrompt || '',
+      routeRules: { ...DEFAULT_ROUTE_RULES, ...data.settings.routeRules }
+    };
+  }
+  state.conversations = Array.isArray(data.conversations) ? data.conversations : [];
+  state.activeConvId = data.activeConvId || (state.conversations[0]?.id ?? null);
+}
+
+async function saveStorage() {
+  await chrome.storage.local.set({
+    settings: state.settings,
+    conversations: state.conversations,
+    activeConvId: state.activeConvId
+  });
+}
+
+function getActiveConv() {
+  return state.conversations.find((c) => c.id === state.activeConvId) || null;
+}
+
+function createNewConversation(firstPrompt = '') {
+  const conv = {
+    id: `conv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: firstPrompt ? firstPrompt.slice(0, 24) : '新对话',
+    updatedAt: Date.now(),
+    messages: [],
+    agentRound: 0
+  };
+  state.conversations.unshift(conv);
+  state.activeConvId = conv.id;
+  return conv;
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function renderAttachedFiles() {
+  if (!state.attachedFiles.length) {
+    els.attachedFilesBar.classList.add('hidden');
+    els.attachedFilesBar.innerHTML = '';
+    return;
+  }
+  els.attachedFilesBar.classList.remove('hidden');
+  els.attachedFilesBar.innerHTML = '';
+  state.attachedFiles.forEach((f, idx) => {
+    const chip = document.createElement('span');
+    chip.className = 'file-chip';
+    chip.textContent = f.isBinary ? `📎 ${f.name} (附件)` : `📄 ${f.name}`;
+    const rm = document.createElement('button');
+    rm.textContent = '✕';
+    rm.title = '移除';
+    rm.addEventListener('click', () => {
+      state.attachedFiles.splice(idx, 1);
+      renderAttachedFiles();
+    });
+    chip.appendChild(rm);
+    els.attachedFilesBar.appendChild(chip);
+  });
+}
+
+function getAvailabilityMap() {
+  return {
+    'deepseek-api': {
+      ready: Boolean(state.settings.deepseek.apiKey),
+      reason: state.settings.deepseek.apiKey ? 'API 已配置' : '未填 API Key'
+    },
+    'qwen-api': {
+      ready: Boolean(state.settings.qwen.apiKey),
+      reason: state.settings.qwen.apiKey ? 'API 已配置' : '未填 API Key'
+    },
+    'minimax-api': {
+      ready: Boolean(state.settings.minimax.apiKey),
+      reason: state.settings.minimax.apiKey ? 'API 已配置' : '未填 API Key'
+    },
+    'claude-web': state.webStatuses['claude-web'] || { ready: false, reason: '未打开标签页' },
+    'gpt-web': state.webStatuses['gpt-web'] || { ready: false, reason: '未打开标签页' },
+    'gemini-web': state.webStatuses['gemini-web'] || { ready: false, reason: '未打开标签页' },
+    'grok-web': state.webStatuses['grok-web'] || { ready: false, reason: '未打开标签页' }
+  };
+}
+
+async function refreshStatuses() {
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'GET_WEB_STATUSES' });
+    if (res) {
+      state.webStatuses = res;
+    }
+  } catch {
+    // 忽略扩展唤醒瞬间错误
+  }
+  renderStatusPills();
+}
+
+function renderStatusPills() {
+  const map = getAvailabilityMap();
+  const order = ['deepseek-api', 'qwen-api', 'minimax-api', 'claude-web', 'gpt-web', 'gemini-web', 'grok-web'];
+  els.statusPills.innerHTML = '';
+
+  for (const id of order) {
+    const info = map[id];
+    const pill = document.createElement('button');
+    pill.className = 'status-pill';
+    pill.title = `${PROVIDER_LABELS[id]}：${info.reason || ''}`;
+
+    const dot = document.createElement('span');
+    dot.className = `dot ${info.ready ? 'ok' : info.needsUserAction ? 'warn' : ''}`;
+
+    const text = document.createElement('span');
+    text.textContent = PROVIDER_LABELS[id].replace(' (网页)', '').replace(' (API)', '');
+
+    pill.append(dot, text);
+    pill.addEventListener('click', () => {
+      if (id.endsWith('-api')) {
+        openSettings();
+      } else {
+        chrome.runtime.sendMessage({ type: 'OPEN_PROVIDER_TAB', providerId: id, active: true });
+      }
+    });
+    els.statusPills.appendChild(pill);
+  }
+}
+
+function renderHistory() {
+  els.historyList.innerHTML = '';
+  for (const conv of state.conversations) {
+    const item = document.createElement('div');
+    item.className = `history-item ${conv.id === state.activeConvId ? 'active' : ''}`;
+
+    const title = document.createElement('span');
+    title.className = 'history-title';
+    title.textContent = conv.title || '新对话';
+
+    const del = document.createElement('button');
+    del.className = 'history-del';
+    del.textContent = '✕';
+    del.title = '删除对话';
+    del.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      state.conversations = state.conversations.filter((c) => c.id !== conv.id);
+      if (state.activeConvId === conv.id) {
+        state.activeConvId = state.conversations[0]?.id || null;
+      }
+      await saveStorage();
+      renderHistory();
+      renderMessages();
+    });
+
+    item.append(title, del);
+    item.addEventListener('click', async () => {
+      state.activeConvId = conv.id;
+      await saveStorage();
+      renderHistory();
+      renderMessages();
+    });
+
+    els.historyList.appendChild(item);
+  }
+}
+
+function extractThinkBlock(rawContent, existingReasoning) {
+  let thinking = (existingReasoning || '').trim();
+  let cleanContent = rawContent || '';
+
+  const closedRegex = /<think>([\s\S]*?)<\/think>/gi;
+  cleanContent = cleanContent.replace(closedRegex, (_, inner) => {
+    if (inner.trim()) {
+      thinking = thinking ? `${thinking}\n\n${inner.trim()}` : inner.trim();
+    }
+    return '';
+  });
+
+  const openIdx = cleanContent.indexOf('<think>');
+  if (openIdx !== -1) {
+    const partial = cleanContent.slice(openIdx + 7).trim();
+    if (partial) {
+      thinking = thinking ? `${thinking}\n\n${partial}` : partial;
+    }
+    cleanContent = cleanContent.slice(0, openIdx);
+  }
+
+  return { cleanContent: cleanContent.trim(), thinking };
+}
+
+function escapeHtml(str) {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function renderMarkdownLite(text) {
+  if (!text) return '';
+  const blocks = [];
+  const placeholderText = text.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = blocks.length;
+    blocks.push(`<pre><code>${escapeHtml(code.trimEnd())}</code></pre>`);
+    return `@@CODE_BLOCK_${idx}@@`;
+  });
+
+  let html = escapeHtml(placeholderText)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n/g, '<br>');
+
+  blocks.forEach((blockHtml, idx) => {
+    html = html.replace(`@@CODE_BLOCK_${idx}@@`, () => blockHtml);
+  });
+
+  return html;
+}
+
+function fillAssistantBubble(wrap, m) {
+  let thinkingBox = wrap.querySelector('.thinking-box');
+  let bubble = wrap.querySelector('.msg-bubble');
+  if (!bubble) {
+    bubble = document.createElement('div');
+    bubble.className = 'msg-bubble';
+    wrap.appendChild(bubble);
+  }
+
+  const { cleanContent, thinking } = extractThinkBlock(m.content || '', m.reasoning || '');
+  if (thinking) {
+    if (!thinkingBox) {
+      thinkingBox = document.createElement('details');
+      thinkingBox.className = 'thinking-box';
+      const summary = document.createElement('summary');
+      const body = document.createElement('div');
+      body.className = 'thinking-content';
+      thinkingBox.append(summary, body);
+      wrap.insertBefore(thinkingBox, bubble);
+    }
+    thinkingBox.open = Boolean(m.streaming && !cleanContent);
+    thinkingBox.querySelector('summary').textContent =
+      m.streaming && !cleanContent ? '💭 正在思考...' : '💭 思考过程（点击展开/收起）';
+    thinkingBox.querySelector('.thinking-content').textContent = thinking;
+  } else if (thinkingBox) {
+    thinkingBox.remove();
+  }
+
+  if (m.error) {
+    bubble.textContent = '';
+    const errBox = document.createElement('div');
+    errBox.className = 'error-box';
+    errBox.textContent = m.error;
+    bubble.appendChild(errBox);
+  } else {
+    bubble.innerHTML = renderMarkdownLite(cleanContent || (m.streaming ? '正在生成回答...' : ''));
+  }
+}
+
+function patchStreamingMessage(m) {
+  const wrap = els.messagesContainer.querySelector('.msg.assistant[data-streaming="1"]');
+  if (!wrap) {
+    renderMessages();
+    return;
+  }
+  fillAssistantBubble(wrap, m);
+  els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+}
+
+function renderMessages() {
+  const conv = getActiveConv();
+  if (!conv || conv.messages.length === 0) {
+    els.welcomeView.classList.remove('hidden');
+    els.messagesContainer.innerHTML = '';
+    return;
+  }
+
+  els.welcomeView.classList.add('hidden');
+  els.messagesContainer.innerHTML = '';
+
+  // 界面只显示最新一条用户消息和它的回复；之前的上下文默认隐藏
+  // （发送给 API 两家时仍会带上全部上下文，只是界面不占屏）。
+  let latestUserIdx = -1;
+  conv.messages.forEach((m, i) => { if (m.role === 'user' && !isToolFeedbackMsg(m)) latestUserIdx = i; });
+  if (latestUserIdx > 0) {
+    const bar = document.createElement('div');
+    bar.className = 'msg-meta';
+    const btn = document.createElement('button');
+    btn.className = 'action-link';
+    btn.textContent = state.showHiddenContext
+      ? `收起上下文（${latestUserIdx} 条）`
+      : `上下文已隐藏（${latestUserIdx} 条，发给 API 时会带上）· 展开`;
+    btn.addEventListener('click', () => {
+      state.showHiddenContext = !state.showHiddenContext;
+      renderMessages();
+    });
+    bar.appendChild(btn);
+    els.messagesContainer.appendChild(bar);
+  }
+
+  conv.messages.forEach((m, index) => {
+    if (!state.showHiddenContext && latestUserIdx > 0 && index < latestUserIdx) return;
+    const wrap = document.createElement('div');
+    wrap.className = `msg ${m.role}`;
+    if (m.role === 'assistant' && m.streaming) wrap.dataset.streaming = '1';
+
+    if (m.role === 'assistant') {
+      const meta = document.createElement('div');
+      meta.className = 'msg-meta';
+      const tag = document.createElement('span');
+      tag.className = 'model-tag';
+      tag.textContent = m.modelDisplay || PROVIDER_LABELS[m.providerId] || m.providerId;
+      meta.appendChild(tag);
+
+      if (m.routeReason) {
+        const reason = document.createElement('span');
+        reason.textContent = m.routeReason;
+        meta.appendChild(reason);
+      }
+      if (m.usage) {
+        const u = document.createElement('span');
+        const parts = [];
+        if (m.usage.prompt != null) parts.push(`输入 ${m.usage.prompt}`);
+        if (m.usage.cacheHit != null) parts.push(`缓存命中 ${m.usage.cacheHit}`);
+        if (m.usage.completion != null) parts.push(`输出 ${m.usage.completion}`);
+        u.textContent = parts.join(' · ');
+        meta.appendChild(u);
+      }
+      wrap.appendChild(meta);
+    }
+
+    const bubble = document.createElement('div');
+    bubble.className = 'msg-bubble';
+    wrap.appendChild(bubble);
+
+    if (m.error) {
+      const errBox = document.createElement('div');
+      errBox.className = 'error-box';
+      const errSpan = document.createElement('span');
+      errSpan.textContent = m.error;
+      errBox.appendChild(errSpan);
+
+      if (m.needsUserAction && m.providerId?.endsWith('-web')) {
+        const jumpBtn = document.createElement('button');
+        jumpBtn.className = 'btn-secondary btn-sm';
+        jumpBtn.textContent = '前往标签页登录/验证';
+        jumpBtn.addEventListener('click', () => {
+          chrome.runtime.sendMessage({
+            type: 'OPEN_PROVIDER_TAB',
+            providerId: m.providerId,
+            active: true
+          });
+        });
+        errBox.appendChild(jumpBtn);
+      }
+      bubble.appendChild(errBox);
+    } else if (m.role === 'user') {
+      bubble.textContent = m.content;
+    } else {
+      fillAssistantBubble(wrap, m);
+    }
+
+    if (Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
+      m.toolCalls.forEach((tc, tcIdx) => {
+        const card = document.createElement('div');
+        card.className = 'tool-card';
+
+        const header = document.createElement('div');
+        header.className = 'tool-card-header';
+        header.textContent = `🛠️ ${tc.call.tool} ${tc.call.path || tc.call.command || ''}`;
+
+        const badge = document.createElement('span');
+        badge.className = 'tool-status-badge';
+        badge.textContent =
+          tc.status === 'done' ? '✅ 已执行' : tc.status === 'rejected' ? '⛔ 已拒绝' : tc.status === 'error' ? '❌ 失败' : '⏳ 待确认';
+        header.appendChild(badge);
+        card.appendChild(header);
+
+        const body = document.createElement('div');
+        body.className = 'tool-card-body';
+        if (tc.result) {
+          body.textContent = tc.result;
+        } else {
+          body.textContent = JSON.stringify(tc.call, null, 2);
+        }
+        card.appendChild(body);
+
+        if (tc.status === 'pending') {
+          const tcActions = document.createElement('div');
+          tcActions.className = 'tool-card-actions';
+
+          const approveBtn = document.createElement('button');
+          approveBtn.className = 'btn-approve';
+          approveBtn.textContent = '允许执行';
+          approveBtn.addEventListener('click', () => handleToolDecision(conv, m, tcIdx, true));
+
+          const rejectBtn = document.createElement('button');
+          rejectBtn.className = 'btn-reject';
+          rejectBtn.textContent = '拒绝';
+          rejectBtn.addEventListener('click', () => handleToolDecision(conv, m, tcIdx, false));
+
+          tcActions.append(approveBtn, rejectBtn);
+          card.appendChild(tcActions);
+        }
+
+        wrap.appendChild(card);
+      });
+    }
+
+    const allToolsDone = !m.toolCalls || m.toolCalls.every((t) => t.status !== 'pending');
+    if (m.role === 'assistant' && !m.streaming && !m.error && m.isPlanTurn && !m.planApproved && allToolsDone) {
+      const planBar = document.createElement('div');
+      planBar.className = 'plan-bar';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'plan-bar-title';
+      titleSpan.textContent = '📋 Plan 模式：确认该计划后将自动切换为执行模式并开始修改文件';
+
+      const btnWrap = document.createElement('div');
+      btnWrap.className = 'plan-bar-actions';
+
+      const approvePlanBtn = document.createElement('button');
+      approvePlanBtn.className = 'btn-approve';
+      approvePlanBtn.textContent = '✅ 批准计划并开始执行';
+      approvePlanBtn.addEventListener('click', async () => {
+        m.planApproved = true;
+        els.planModeToggle.checked = false;
+        els.agentModeToggle.checked = true;
+        await saveStorage();
+        handleSend('计划已批准，请严格按照上述计划开始逐步执行修改并验证。', m.providerId);
+      });
+
+      const revisePlanBtn = document.createElement('button');
+      revisePlanBtn.className = 'btn-secondary btn-sm';
+      revisePlanBtn.textContent = '✏️ 批注/调整计划';
+      revisePlanBtn.addEventListener('click', () => {
+        els.promptInput.value = '请调整上述计划：';
+        els.promptInput.focus();
+      });
+
+      btnWrap.append(approvePlanBtn, revisePlanBtn);
+      planBar.append(titleSpan, btnWrap);
+      wrap.appendChild(planBar);
+    }
+
+    if (m.role === 'assistant' && !m.streaming) {
+      const actions = document.createElement('div');
+      actions.className = 'msg-actions';
+
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'action-link';
+      copyBtn.textContent = '复制';
+      copyBtn.addEventListener('click', () => {
+        const { cleanContent } = extractThinkBlock(m.content || '', m.reasoning || '');
+        navigator.clipboard.writeText(cleanContent || m.content || '');
+        copyBtn.textContent = '已复制';
+        setTimeout(() => (copyBtn.textContent = '复制'), 1200);
+      });
+
+      const retrySel = document.createElement('select');
+      retrySel.className = 'retry-select';
+      retrySel.innerHTML = `<option value="">🔄 换模型重答...</option>` +
+        Object.entries(PROVIDER_LABELS)
+          .map(([id, label]) => `<option value="${id}">${label}</option>`)
+          .join('');
+      retrySel.addEventListener('change', () => {
+        if (!retrySel.value) return;
+        const targetProvider = retrySel.value;
+        retrySel.value = '';
+        retryWithProvider(index, targetProvider);
+      });
+
+      actions.append(copyBtn, retrySel);
+      wrap.appendChild(actions);
+    }
+
+    els.messagesContainer.appendChild(wrap);
+  });
+
+  els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+}
+
+function isToolFeedbackMsg(m) {
+  if (!m || m.role !== 'user') return false;
+  if (m.kind === 'tool_result') return true;
+  return /^\[TOOL_(RESULT|ERROR|BLOCKED|PARSE_ERROR)/.test(m.content || '');
+}
+
+function clipText(text, cap, note) {
+  const s = String(text ?? '');
+  return s.length > cap ? `${s.slice(0, cap)}\n${note}` : s;
+}
+
+// 回送给模型的工具结果：可读文本（不把换行转义成 \n）、解除 tool_call 标签、单条截断
+function formatToolResultForModel(tool, res) {
+  let body;
+  if (res && typeof res === 'object') {
+    if (tool === 'read_file' && typeof res.content === 'string') {
+      body = `path: ${res.path || ''}\n${res.content}`;
+    } else if (tool === 'run_command' && 'output' in res) {
+      body = `exitCode: ${res.exitCode}\n${res.output}`;
+    } else if (tool === 'list_dir' && Array.isArray(res.entries)) {
+      body = res.entries.map((e) => `${e.name}${e.type === 'dir' ? '/' : ''}`).join('\n') || '(空目录)';
+    } else {
+      const { ok, id, ...rest } = res;
+      body = JSON.stringify(rest);
+    }
+  } else {
+    body = String(res ?? '');
+  }
+  return clipText(
+    defangToolTags(body),
+    TOOL_RESULT_MODEL_CAP,
+    `... [工具结果过长，已截断至前 ${TOOL_RESULT_MODEL_CAP} 字符]`
+  );
+}
+
+function buildToolFeedback(parts, isWebProvider) {
+  let feedback = parts.join('\n\n');
+  if (isWebProvider && feedback.length > WEB_FEEDBACK_CAP) {
+    feedback = feedback.slice(0, WEB_FEEDBACK_CAP) + '\n\n... [网页端单次输入限制，已截断至前 8000 字符]';
+  }
+  return feedback;
+}
+
+function normalizeThreadUrl(url) {
+  try {
+    const u = new URL(url);
+    return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return '';
+  }
+}
+
+// 网页标签当前所在会话与本 Hub 会话上次记录的不一致（新建聊天/标签关闭/被别的 Hub 会话占用）
+// 时视为“首次”，需要全量注入系统提示、交接记忆、简报。无记录（旧数据/旧脚本）时保持原行为。
+async function detectWebThreadReset(conv, providerId) {
+  const lastOwn = [...conv.messages.slice(0, -1)]
+    .reverse()
+    .find((m) => m.role === 'assistant' && !m.error && m.providerId === providerId && m.webThreadUrl);
+  if (!lastOwn) return false;
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'GET_PROVIDER_TAB_URL', providerId });
+    const current = normalizeThreadUrl(res?.url);
+    return !current || current !== lastOwn.webThreadUrl;
+  } catch {
+    return true;
+  }
+}
+
+function compactMessageForMemory(msg) {
+  let txt = (msg.content || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```[\s\S]*?```/g, '[代码片段]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const limit = msg.role === 'user' ? 120 : 180;
+  if (txt.length > limit) {
+    txt = txt.slice(0, limit) + '…';
+  }
+  return txt;
+}
+
+function buildContextPromptForWeb(conv, targetProviderId, currentPrompt, forceFull = false) {
+  const prior = conv.messages.slice(0, -1);
+  const history = prior.filter((m) => !m.error && m.content);
+  const previous = history.slice(0, -1);
+  if (previous.length === 0) {
+    return currentPrompt;
+  }
+
+  const lastAssistant = [...previous].reverse().find((m) => m.role === 'assistant' && !m.error);
+  const sameProvider = !forceFull && lastAssistant && lastAssistant.providerId === targetProviderId;
+  // 同一家 AI 连续聊：它的网页标签里已有完整上下文，再附会话记忆等于让它
+  // 把前面的问答重读一遍，白烧 token。只有换 AI 接手时才发交接记忆。
+  if (sameProvider) return currentPrompt;
+  // 换回来的 AI：标签里有它自己那段上下文，只补它离开期间其他 AI 的进展，
+  // 不重发它已经看过的问答。从未参与过的 AI 才给最近 6 条。
+  let lastOwnIdx = -1;
+  previous.forEach((m, i) => {
+    if (m.role === 'assistant' && m.providerId === targetProviderId) lastOwnIdx = i;
+  });
+  const missed = !forceFull && lastOwnIdx >= 0 ? previous.slice(lastOwnIdx + 1) : null;
+  if (missed && missed.length === 0) return currentPrompt;
+  const pool = (missed || previous).filter((m) => !isToolFeedbackMsg(m));
+  const recent = pool.slice(-6);
+  const bullets = recent
+    .map((m) => {
+      const s = compactMessageForMemory(m);
+      return s ? `${m.role === 'user' ? '问' : '答'}:${s}` : '';
+    })
+    .filter(Boolean);
+  if (bullets.length === 0) return currentPrompt;
+
+  const memoryLabel = missed
+    ? '[你离开期间其他 AI 的进展，你自己的上下文在标签页里，不重复发]'
+    : '[Hub会话记忆，网页标签可能没有这些上下文]';
+  let memoryBlock = `${memoryLabel} ${bullets.join(' | ')}`;
+  const cap = 720;
+  if (memoryBlock.length > cap) {
+    memoryBlock = memoryBlock.slice(0, cap) + '…';
+  }
+
+  return `${memoryBlock}\n\n${currentPrompt}`;
+}
+
+
+function briefHash(text) {
+  let h = 5381;
+  const str = text || '';
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+  return String(h);
+}
+
+// 同一家 AI 的后续轮次只发精简简报：路径 + 共享状态 + 最近 3 条日志，
+// 不带目录树和最近改动（它上一轮已经看过全文）。
+function compactBrief(brief) {
+  const lines = (brief || '').split('\n');
+  const out = [];
+  let section = '';
+  const logLines = [];
+  for (const line of lines) {
+    if (line.startsWith('工作区路径:')) { out.push(line); continue; }
+    if (line.startsWith('[共享状态')) { section = 'state'; out.push(line); continue; }
+    if (line.startsWith('[最近操作日志')) { section = 'log'; continue; }
+    if (line.startsWith('目录（') || line.startsWith('最近改动')) { section = 'skip'; continue; }
+    if (section === 'state') out.push(line);
+    else if (section === 'log' && line.trim()) logLines.push(line);
+  }
+  if (logLines.length) {
+    out.push('[最近操作日志]');
+    out.push(...logLines.slice(-3));
+  }
+  return `[共享工作区简报 · 精简更新]\n${out.join('\n')}`;
+}
+
+async function getWorkspaceBrief() {
+  try {
+    const res = await callBridge(state.settings.bridge, '/api/workspace_brief', {});
+    if (res.workspace) state.workspacePath = res.workspace;
+    if (res.brief) return res.brief;
+  } catch {
+    /* 旧版 Native Host 没有 workspace_brief，退回目录列表 */
+  }
+  return getWorkspaceTreeHint();
+}
+
+async function logToolExecution(providerId, call, status) {
+  try {
+    await callBridge(state.settings.bridge, '/api/append_log', {
+      provider: providerId || 'unknown',
+      tool: call?.tool || 'unknown',
+      detail: call?.path || call?.command || '',
+      status
+    });
+  } catch {
+    /* 日志失败不挡主流程 */
+  }
+}
+
+async function buildAgentBlocks(conv, providerId, opts = {}) {
+  const isPlan = Boolean(els.planModeToggle?.checked);
+  const isAgent = Boolean(els.agentModeToggle?.checked) || isPlan;
+  const agentBlocks = [];
+  if (isAgent) agentBlocks.push(AGENT_SYSTEM_PROMPT);
+  if (isPlan) agentBlocks.push(PLAN_SYSTEM_PROMPT);
+  if (state.projectRulesText) {
+    agentBlocks.push(`[项目规范]\n${state.projectRulesText.slice(0, 1500)}`);
+  }
+  // 共享工作区简报每轮现取现注入（目录/最近改动/STATE/LOG），
+  // 与只注入一次的 sysPrompt 分开，避免换工作区或文件变化后模型还看旧地图。
+  let briefBlock = '';
+  let fullBriefText = '';
+  let briefCommit = null;
+  if (isAgent) {
+    const fullBrief = defangToolTags(await getWorkspaceBrief());
+    fullBriefText = fullBrief;
+    const lastAssistant = conv
+      ? [...conv.messages]
+          .reverse()
+          .find((m) => m.role === 'assistant' && !m.error && !m.streaming && m.providerId)
+      : null;
+    const switched = Boolean(lastAssistant && providerId && lastAssistant.providerId !== providerId);
+    // 简报去重：同一家 AI 上一轮已看过且内容没变，只发一行；
+    // 变了发精简版；首次或换 AI 接手才发全文。省掉每轮重发整份简报的 token。
+    // 例外：DeepSeek/Qwen 是 API 无状态，每轮请求独立、上一轮的 system 简报
+    // 不在历史里，「无变化」一行对它们等于没发简报，路径/STATE/日志全丢；
+    // API 家无变化时也至少发精简版（路径+STATE+最近日志）。
+    const isApiProvider = providerId?.endsWith('-api');
+    if (conv && providerId && !isApiProvider) {
+      conv.lastBriefHashByProvider = conv.lastBriefHashByProvider || {};
+      const hash = briefHash(fullBrief);
+      // 键含工作区：换工作区后无历史哈希，必走全文（带目录）；网页会话重置时也强制全文
+      const hashKey = `${providerId}|${state.workspacePath || ''}`;
+      const prevHash = opts.forceFullBrief ? undefined : conv.lastBriefHashByProvider[hashKey];
+      if (prevHash === hash) {
+        briefBlock = '[共享工作区] 状态与上一轮简报相同，无变化。';
+      } else if (prevHash) {
+        briefBlock = compactBrief(fullBrief);
+      } else {
+        briefBlock = fullBrief;
+      }
+      // 不在这里提交：等网页端确认收到完整回复后再写入（见 executeAssistantTurn）
+      briefCommit = { key: hashKey, hash };
+    } else {
+      briefBlock = fullBrief;
+    }
+    if (switched) {
+      const prevLabel = PROVIDER_LABELS[lastAssistant.providerId] || lastAssistant.providerId;
+      briefBlock =
+        `[交接] 上一条回复来自 ${prevLabel}，现在由你接手同一工作区。` +
+        `它做过什么看下面简报的操作日志与共享状态，不要重复劳动。\n\n${briefBlock}`;
+    }
+  }
+  return {
+    isPlan,
+    isAgent,
+    briefBlock,
+    fullBrief: fullBriefText,
+    briefCommit,
+    sysPrompt: buildCombinedSystemPrompt(
+      els.personaSelect?.value || state.settings.persona,
+      state.settings.customSystemPrompt,
+      agentBlocks.join('\n\n')
+    ),
+    persona: els.personaSelect?.value || state.settings.persona,
+    promptFingerprint:
+      `${els.personaSelect?.value || ''}|${isAgent}|${isPlan}|` +
+      `${state.settings.customSystemPrompt || ''}|${state.workspacePath || ''}`
+  };
+}
+
+async function handleSend(overridePrompt = null, overrideProvider = null) {
+  if (state.isGenerating) {
+    await stopGeneration();
+    return;
+  }
+  state.stopRequested = false;
+  let text = (overridePrompt ?? els.promptInput.value).trim();
+  const pendingFiles = overridePrompt === null ? [...state.attachedFiles] : [];
+  if (!text && pendingFiles.length === 0) return;
+  if (!text && pendingFiles.length > 0) {
+    text = '请查看附件文件。';
+  }
+
+  if (text.startsWith('/') && state.projectCommands.length > 0) {
+    const [cmdToken, ...rest] = text.slice(1).split(/\s+/);
+    const matched = state.projectCommands.find((c) => c.name === cmdToken);
+    if (matched) {
+      text = `【项目命令 /${matched.name}】\n${matched.content}${rest.length ? `\n\n【附加参数】\n${rest.join(' ')}` : ''}`;
+    }
+  }
+
+  let displayText = text;
+  if (pendingFiles.length > 0) {
+    const names = pendingFiles.map((f) => f.name).join(', ');
+    displayText = `${text}\n\n[已附带文件: ${names}]`;
+    state.attachedFiles = [];
+    renderAttachedFiles();
+  }
+
+  let conv = getActiveConv();
+  if (!conv) {
+    conv = createNewConversation(text);
+  } else if (conv.messages.length === 0) {
+    conv.title = text.slice(0, 24);
+  }
+
+  conv.agentRound = 0;
+
+  if (overridePrompt === null) {
+    els.promptInput.value = '';
+    els.promptInput.style.height = 'auto';
+  }
+
+  conv.messages.push({ role: 'user', content: displayText });
+  conv.updatedAt = Date.now();
+
+  await executeAssistantTurn(conv, text, overrideProvider || els.modelSelect.value, pendingFiles);
+}
+
+async function retryWithProvider(assistantMsgIndex, providerId) {
+  if (state.isGenerating) return;
+  state.stopRequested = false;
+  const conv = getActiveConv();
+  if (!conv) return;
+
+  let userText = '';
+  for (let i = assistantMsgIndex - 1; i >= 0; i--) {
+    if (conv.messages[i].role === 'user') {
+      userText = conv.messages[i].content;
+      break;
+    }
+  }
+  if (!userText) return;
+
+  conv.agentRound = 0;
+  conv.messages = conv.messages.slice(0, assistantMsgIndex);
+  await executeAssistantTurn(conv, userText, providerId);
+}
+
+async function executeAssistantTurn(conv, userText, selectedMode, attachedFiles = []) {
+  const availability = getAvailabilityMap();
+  let providerId = selectedMode;
+  let routeReason = '手动指定';
+
+  if (selectedMode === 'auto') {
+    const decision = selectBestProvider(userText, state.settings.routeRules, availability);
+    providerId = decision.providerId;
+    routeReason = `Auto · ${decision.categoryLabel}` + (decision.fallbackNote ? ` (${decision.fallbackNote})` : '');
+  }
+
+  let modelDisplay = PROVIDER_LABELS[providerId] || providerId;
+  if (providerId === 'deepseek-api') {
+    modelDisplay = `DeepSeek · ${state.settings.deepseek.model}`;
+  } else if (providerId === 'qwen-api') {
+    modelDisplay = `Qwen · ${state.settings.qwen.model}`;
+  } else if (providerId === 'minimax-api') {
+    modelDisplay = `MiniMax · ${state.settings.minimax.model}`;
+  }
+
+  const assistantMsg = {
+    role: 'assistant',
+    content: '',
+    providerId,
+    modelDisplay,
+    routeReason,
+    streaming: true
+  };
+  conv.messages.push(assistantMsg);
+
+  setGenerating(true);
+  renderHistory();
+  renderMessages();
+
+  let continueTools = false;
+  let wasAborted = false;
+  let webCompleted = false;
+  try {
+    const webThreadFresh = providerId?.endsWith('-web')
+      ? await detectWebThreadReset(conv, providerId)
+      : false;
+    const agentMeta = await buildAgentBlocks(conv, providerId, { forceFullBrief: webThreadFresh });
+    if (state.stopRequested) throw new DOMException('已停止生成', 'AbortError');
+    assistantMsg.isPlanTurn = agentMeta.isPlan;
+    assistantMsg.personaUsed = agentMeta.persona;
+    assistantMsg.agentUsed = agentMeta.isAgent;
+    assistantMsg.planUsed = agentMeta.isPlan;
+    assistantMsg.promptFingerprint = agentMeta.promptFingerprint;
+
+    if (providerId?.endsWith('-api')) {
+      const cfg = { 'deepseek-api': state.settings.deepseek, 'qwen-api': state.settings.qwen, 'minimax-api': state.settings.minimax }[providerId];
+      const apiMessages = conv.messages
+        .slice(0, -1)
+        .filter((m) => !m.error && m.content)
+        .map((m) => {
+          const text =
+            m.role === 'assistant'
+              ? extractThinkBlock(m.content, '').cleanContent || m.content
+              : m.content;
+          return { role: m.role, content: text };
+        });
+      if (attachedFiles.length > 0 && apiMessages.length > 0) {
+        const fileBlocks = attachedFiles
+          .map((f) =>
+            f.isBinary
+              ? `【附加文件: ${f.name}】（二进制文件，开放 API 直连模式暂不支持读取）`
+              : `【附加文件: ${f.name}】\n\`\`\`\n${f.content}\n\`\`\``
+          )
+          .join('\n\n');
+        const lastMsg = apiMessages[apiMessages.length - 1];
+        if (lastMsg.role === 'user') {
+          lastMsg.content = `${userText}\n\n${fileBlocks}`;
+        }
+      }
+      // 缓存友好：system 只放稳定的系统提示，历史前缀逐轮不变，可命中服务端上下文缓存；
+      // 每轮变化的共享简报拼到最后一条 user 消息末尾，不破坏前缀。
+      if (agentMeta.sysPrompt) {
+        apiMessages.unshift({ role: 'system', content: agentMeta.sysPrompt });
+      }
+      if (agentMeta.fullBrief && apiMessages.length > 0) {
+        // Snapshot + Delta：简报全量快照隐藏发送一次并固定在前缀（吃上下文缓存），
+        // 之后每轮只把与快照相比的变化行拼到最后一条消息；变化攒太多则重发新快照。
+        const wsKey = state.workspacePath || '';
+        let snap = conv.apiBriefSnapshot;
+        const deltaOf = (base, cur) => {
+          const baseLines = new Set(base.split('\n'));
+          const curLines = new Set(cur.split('\n'));
+          const added = cur.split('\n').filter((l) => l.trim() && !baseLines.has(l));
+          const removed = base.split('\n').filter((l) => l.trim() && !curLines.has(l));
+          // 旧行标作废，避免模型把新旧值叠错（克小姐审查意见）
+          return [...added, ...removed.map((l) => `[已作废] ${l}`)];
+        };
+        let deltaLines = snap && snap.workspace === wsKey ? deltaOf(snap.text, agentMeta.fullBrief) : null;
+        if (!snap || snap.workspace !== wsKey || (deltaLines && deltaLines.join('\n').length > snap.text.length * 0.3)) {
+          snap = { workspace: wsKey, text: agentMeta.fullBrief };
+          conv.apiBriefSnapshot = snap;
+          deltaLines = [];
+        }
+        const sysIdx = apiMessages[0]?.role === 'system' ? 1 : 0;
+        apiMessages.splice(sysIdx, 0, {
+          role: 'user',
+          content: `[共享工作区简报快照]\n${snap.text}\n[快照结束，后续变化以每轮末尾的简报变化为准]`
+        });
+        const lastMsg = apiMessages[apiMessages.length - 1];
+        if (lastMsg.role === 'user') {
+          lastMsg.content += deltaLines.length
+            ? `\n\n[共享工作区简报变化]\n${deltaLines.join('\n')}`
+            : '\n\n[共享工作区] 简报与快照相同，无变化。';
+        }
+      }
+
+      state.activeAbortController = new AbortController();
+      await streamOpenAICompatible({
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        model: cfg.model,
+        messages: apiMessages,
+        signal: state.activeAbortController.signal,
+        onChunk: ({ content, reasoning, usage }) => {
+          assistantMsg.content = content || '';
+          assistantMsg.reasoning = reasoning || '';
+          if (usage) assistantMsg.usage = usage;
+          patchStreamingMessage(assistantMsg);
+        }
+      });
+      assistantMsg.streaming = false;
+    } else {
+      let promptToSend = buildContextPromptForWeb(conv, providerId, userText, webThreadFresh);
+      if (agentMeta.sysPrompt) {
+        const lastSameProvider = [...conv.messages.slice(0, -1)]
+          .reverse()
+          .find((m) => m.role === 'assistant' && !m.error && m.providerId === providerId);
+        const needInject =
+          webThreadFresh ||
+          !lastSameProvider ||
+          lastSameProvider.promptFingerprint !== agentMeta.promptFingerprint;
+        if (needInject && !promptToSend.includes(agentMeta.sysPrompt)) {
+          promptToSend = `${agentMeta.sysPrompt}\n\n${promptToSend}`;
+        }
+      }
+      if (agentMeta.briefBlock) {
+        promptToSend = `${agentMeta.briefBlock}\n\n${promptToSend}`;
+      }
+      const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      state.currentWebProviderId = providerId;
+
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (fn, arg) => {
+          if (settled) return;
+          settled = true;
+          state.pendingWebRequests.delete(requestId);
+          fn(arg);
+        };
+        state.pendingWebRequests.set(requestId, {
+          onChunk: (text, done, meta = {}) => {
+            assistantMsg.content = text;
+            if (done) {
+              assistantMsg.streaming = false;
+              const threadUrl = normalizeThreadUrl(meta.threadUrl);
+              if (threadUrl) assistantMsg.webThreadUrl = threadUrl;
+              if (meta.partial) {
+                assistantMsg.partial = true;
+                assistantMsg.routeReason = `${assistantMsg.routeReason || ''} · 等待超时，回复可能不完整，未解析工具调用`;
+              }
+              if (!(text || '').trim()) {
+                finish(reject, Object.assign(new Error('网页端未抓到回复，请打开该标签页确认是否已发出'), { needsUserAction: true }));
+                return;
+              }
+              webCompleted = true;
+              finish(resolve);
+            }
+            patchStreamingMessage(assistantMsg);
+          },
+          onError: (errMsg, needsUserAction) => {
+            const err = new Error(errMsg);
+            err.needsUserAction = needsUserAction;
+            finish(reject, err);
+          },
+          cancel: () => {
+            assistantMsg.streaming = false;
+            finish(resolve);
+          }
+        });
+
+        chrome.runtime.sendMessage(
+          {
+            type: 'DISPATCH_WEB_PROMPT',
+            providerId,
+            prompt: promptToSend,
+            files: attachedFiles.map((f) => ({
+              name: f.name,
+              type: f.type || 'text/plain',
+              base64: f.base64 || '',
+              text: f.content || ''
+            })),
+            requestId
+          },
+          (res) => {
+            if (chrome.runtime.lastError) {
+              finish(reject, new Error(chrome.runtime.lastError.message));
+              return;
+            }
+            if (!res?.ok) {
+              const err = new Error(res?.error || '调度网页端模型失败');
+              err.needsUserAction = Boolean(res?.needsUserAction);
+              finish(reject, err);
+            }
+          }
+        );
+      });
+      if (webCompleted && agentMeta.briefCommit) {
+        conv.lastBriefHashByProvider = conv.lastBriefHashByProvider || {};
+        conv.lastBriefHashByProvider[agentMeta.briefCommit.key] = agentMeta.briefCommit.hash;
+      }
+    }
+  } catch (err) {
+    assistantMsg.streaming = false;
+    if (err.name === 'AbortError') {
+      wasAborted = true;
+      assistantMsg.content = assistantMsg.content || '';
+      if (!assistantMsg.content) assistantMsg.error = '已停止生成';
+    } else {
+      assistantMsg.error = err.message || '生成失败';
+      assistantMsg.needsUserAction = Boolean(err.needsUserAction);
+    }
+  } finally {
+    try {
+      const wantTools =
+        !wasAborted &&
+        !state.stopRequested &&
+        !assistantMsg.partial &&
+        (els.agentModeToggle?.checked || els.planModeToggle?.checked) &&
+        !assistantMsg.error &&
+        assistantMsg.content;
+      if (wantTools) {
+        const calls = parseToolCalls(assistantMsg.content);
+        if (calls.length > 0) {
+          const round = (conv.agentRound || 0) + 1;
+          conv.agentRound = round;
+          if (round > MAX_TOOL_ROUNDS) {
+            assistantMsg.toolCalls = calls.map((c) => ({
+              call: c,
+              status: 'rejected',
+              result: `已达到工具调用上限（${MAX_TOOL_ROUNDS} 轮），请手动继续。`
+            }));
+          } else {
+            assistantMsg.toolCalls = calls.map((c) => ({ call: c, status: 'pending', result: '' }));
+            continueTools = true;
+            await saveStorage();
+            renderMessages();
+            await processAutoTools(conv, assistantMsg);
+          }
+        } else if (hasToolCallTag(assistantMsg.content)) {
+          // 含 <tool_call> 但一个都解析不出：回送错误让模型重发，计入工具轮次防止死循环
+          const round = (conv.agentRound || 0) + 1;
+          conv.agentRound = round;
+          if (round <= MAX_TOOL_ROUNDS) {
+            const raw = assistantMsg.content;
+            const at = Math.max(0, raw.search(/<tool_call>/i));
+            const snippet = defangToolTags(raw.slice(at, at + 600));
+            const feedback =
+              `[TOOL_PARSE_ERROR] 你上一条回复中的 tool_call 无法解析为合法 JSON，工具未执行。` +
+              `请重新输出：标签内只放一个 JSON 对象，键名和字符串一律用英文直引号 "，字符串内的换行写成 \\n。\n原片段：\n${snippet}`;
+            continueTools = true;
+            conv.messages.push({ role: 'user', content: feedback, kind: 'tool_result' });
+            await saveStorage();
+            renderMessages();
+            await executeAssistantTurn(conv, feedback, assistantMsg.providerId);
+          }
+        }
+      }
+    } catch (finalErr) {
+      console.error('[AI Router Hub] 工具处理或保存失败', finalErr);
+      continueTools = false;
+    }
+
+    if (!continueTools) {
+      setGenerating(false);
+      try {
+        await saveStorage();
+      } catch (saveErr) {
+        console.error('[AI Router Hub] 保存失败（可能超出存储配额）', saveErr);
+      }
+      renderMessages();
+    }
+  }
+}
+
+async function processAutoTools(conv, assistantMsg) {
+  let allResolved = true;
+  const resultsForModel = [];
+  const toolFiles = [];
+  const isWebProvider = Boolean(assistantMsg.providerId?.endsWith('-web'));
+
+  for (const tc of assistantMsg.toolCalls) {
+    if (state.stopRequested) {
+      allResolved = false;
+      break;
+    }
+    const isReadOnly = tc.call.tool === 'list_dir' || tc.call.tool === 'read_file';
+    if (els.planModeToggle?.checked && !isReadOnly) {
+      tc.status = 'rejected';
+      tc.result = '⛔ Plan 模式下禁止修改文件或执行命令，请先输出计划等待用户批准。';
+      tc.modelResult = tc.result;
+      resultsForModel.push(`[TOOL_BLOCKED ${tc.call.tool}]\n${tc.result}`);
+      continue;
+    }
+    const isWrite = tc.call.tool === 'edit_file' || tc.call.tool === 'write_file';
+    // 受保护路径（.git/、.vscode/、package.json、脚本、LOG.md 等）即使开了自动写入也必须人工确认
+    const isProtected = isWrite && isProtectedToolPath(tc.call.path);
+    const canAutoRun = isReadOnly || (isWrite && !isProtected && state.settings.bridge.autoApproveWrites);
+
+    if (canAutoRun) {
+      try {
+        const res = await executeBridgeTool(state.settings.bridge, tc.call);
+        tc.status = 'done';
+        tc.result = clipText(JSON.stringify(res, null, 2), TOOL_RESULT_STORE_CAP, '... [结果过长，界面仅保留前 20000 字符]');
+        tc.modelResult = formatToolResultForModel(tc.call.tool, res);
+        if (isWebProvider && tc.call.tool === 'read_file' && typeof res.content === 'string') {
+          const fileName = (tc.call.path || 'file.txt').split(/[\\/]/).pop() || 'file.txt';
+          toolFiles.push({ name: fileName, type: 'text/plain', content: res.content });
+          resultsForModel.push(`[TOOL_RESULT read_file] 已将文件 ${tc.call.path} 作为附件发送给你，请直接查看。`);
+        } else {
+          resultsForModel.push(`[TOOL_RESULT ${tc.call.tool}]\n${tc.modelResult}`);
+        }
+      } catch (err) {
+        tc.status = 'error';
+        tc.result = err.message;
+        tc.modelResult = defangToolTags(err.message);
+        resultsForModel.push(`[TOOL_ERROR ${tc.call.tool}]\n${tc.modelResult}`);
+      }
+      if (!isReadOnly) {
+        await logToolExecution(assistantMsg.providerId, tc.call, tc.status);
+      }
+    } else {
+      allResolved = false;
+    }
+  }
+
+  await saveStorage();
+  renderMessages();
+
+  if (allResolved && resultsForModel.length > 0 && !state.stopRequested) {
+    const feedback = buildToolFeedback(resultsForModel, isWebProvider);
+    conv.messages.push({ role: 'user', content: feedback, kind: 'tool_result' });
+    await executeAssistantTurn(conv, feedback, assistantMsg.providerId, toolFiles);
+    return;
+  }
+
+  setGenerating(false);
+}
+
+async function handleToolDecision(conv, assistantMsg, tcIdx, approved) {
+  const tc = assistantMsg.toolCalls?.[tcIdx];
+  if (!tc || tc.status !== 'pending') return;
+  if (state.isGenerating || state.isToolRunning) return;
+
+  state.isToolRunning = true;
+  state.stopRequested = false;
+  try {
+    if (!approved) {
+      tc.status = 'rejected';
+      tc.result = '用户拒绝执行此操作。';
+      tc.modelResult = tc.result;
+    } else {
+      try {
+        // 用户在卡片上点了允许：带 confirmed，host 才放行受保护路径（LOG.md 仍一律拒绝）
+        const res = await executeBridgeTool(state.settings.bridge, tc.call, { confirmed: true });
+        tc.status = 'done';
+        tc.result = clipText(JSON.stringify(res, null, 2), TOOL_RESULT_STORE_CAP, '... [结果过长，界面仅保留前 20000 字符]');
+        tc.modelResult = formatToolResultForModel(tc.call.tool, res);
+      } catch (err) {
+        tc.status = 'error';
+        tc.result = err.message;
+        tc.modelResult = defangToolTags(err.message);
+      }
+    }
+    await logToolExecution(assistantMsg.providerId, tc.call, tc.status);
+
+    await saveStorage();
+    renderMessages();
+
+    const stillPending = assistantMsg.toolCalls.some((item) => item.status === 'pending');
+    if (!stillPending) {
+      const isWebProvider = Boolean(assistantMsg.providerId?.endsWith('-web'));
+      const feedback = buildToolFeedback(
+        assistantMsg.toolCalls.map(
+          (item) => `[TOOL_RESULT ${item.call.tool} (${item.status})]\n${item.modelResult ?? defangToolTags(item.result)}`
+        ),
+        isWebProvider
+      );
+      conv.messages.push({ role: 'user', content: feedback, kind: 'tool_result' });
+      await executeAssistantTurn(conv, feedback, assistantMsg.providerId);
+    }
+  } finally {
+    state.isToolRunning = false;
+  }
+}
+
+function openSettings() {
+  const s = state.settings;
+  els.deepseekKey.value = s.deepseek.apiKey || '';
+  els.deepseekBase.value = s.deepseek.baseUrl;
+  els.deepseekModel.value = s.deepseek.model;
+
+  els.qwenKey.value = s.qwen.apiKey || '';
+  els.qwenBase.value = s.qwen.baseUrl;
+  els.qwenModel.value = s.qwen.model;
+  els.minimaxKey.value = s.minimax.apiKey || '';
+  els.minimaxBase.value = s.minimax.baseUrl;
+  els.minimaxModel.value = s.minimax.model;
+
+  els.ruleCoding.value = (s.routeRules.coding || []).join(', ');
+  els.ruleReasoning.value = (s.routeRules.reasoning || []).join(', ');
+  els.ruleLong.value = (s.routeRules.long_context || []).join(', ');
+  els.ruleChinese.value = (s.routeRules.chinese_writing || []).join(', ');
+  els.ruleGeneral.value = (s.routeRules.general || []).join(', ');
+
+  els.bridgeMode.value = s.bridge?.mode || 'native';
+  els.bridgeUrl.value = s.bridge?.url || DEFAULT_SETTINGS.bridge.url;
+  els.bridgeToken.value = s.bridge?.token || '';
+  els.autoApproveWrites.checked = Boolean(s.bridge?.autoApproveWrites);
+  els.customSystemPrompt.value = s.customSystemPrompt || '';
+  els.bridgeTestResult.textContent = '';
+
+  const extId = chrome?.runtime?.id || '<你的扩展ID>';
+  els.nativeInstallCmd.textContent = `powershell -ExecutionPolicy Bypass -File "c:\\MuseShare\\antigravity-workspace\\ai-router-ext\\bridge\\install_native_host.ps1" -ExtensionId ${extId}`;
+
+  els.settingsModal.classList.remove('hidden');
+}
+
+function parseRuleList(str, fallback) {
+  const list = str
+    .split(',')
+    .map((x) => x.trim())
+    .filter((x) => x in PROVIDER_LABELS);
+  return list.length > 0 ? list : fallback;
+}
+
+async function saveSettings() {
+  state.settings = {
+    deepseek: {
+      apiKey: els.deepseekKey.value.trim(),
+      baseUrl: els.deepseekBase.value.trim() || DEFAULT_SETTINGS.deepseek.baseUrl,
+      model: els.deepseekModel.value.trim() || DEFAULT_SETTINGS.deepseek.model
+    },
+    qwen: {
+      apiKey: els.qwenKey.value.trim(),
+      baseUrl: els.qwenBase.value.trim() || DEFAULT_SETTINGS.qwen.baseUrl,
+      model: els.qwenModel.value.trim() || DEFAULT_SETTINGS.qwen.model
+    },
+    minimax: {
+      apiKey: els.minimaxKey.value.trim(),
+      baseUrl: els.minimaxBase.value.trim() || DEFAULT_SETTINGS.minimax.baseUrl,
+      model: els.minimaxModel.value.trim() || DEFAULT_SETTINGS.minimax.model
+    },
+    bridge: {
+      mode: els.bridgeMode.value || 'native',
+      url: els.bridgeUrl.value.trim() || DEFAULT_SETTINGS.bridge.url,
+      token: els.bridgeToken.value.trim(),
+      autoApproveWrites: Boolean(els.autoApproveWrites.checked)
+    },
+    persona: els.personaSelect?.value || state.settings.persona || 'default',
+    customSystemPrompt: els.customSystemPrompt.value.trim(),
+    routeRules: {
+      coding: parseRuleList(els.ruleCoding.value, DEFAULT_ROUTE_RULES.coding),
+      reasoning: parseRuleList(els.ruleReasoning.value, DEFAULT_ROUTE_RULES.reasoning),
+      long_context: parseRuleList(els.ruleLong.value, DEFAULT_ROUTE_RULES.long_context),
+      chinese_writing: parseRuleList(els.ruleChinese.value, DEFAULT_ROUTE_RULES.chinese_writing),
+      general: parseRuleList(els.ruleGeneral.value, DEFAULT_ROUTE_RULES.general)
+    }
+  };
+  await saveStorage();
+  updateModelSelectLabels();
+  renderStatusPills();
+  els.settingsModal.classList.add('hidden');
+}
+
+function bindEvents() {
+  chrome.runtime.onMessage.addListener((msg) => {
+    handleHubStream(msg);
+  });
+
+  els.newChatBtn.addEventListener('click', async () => {
+    createNewConversation();
+    await saveStorage();
+    renderHistory();
+    renderMessages();
+    els.promptInput.focus();
+  });
+
+  els.initTabsBtn.addEventListener('click', async () => {
+    await chrome.runtime.sendMessage({ type: 'INIT_ALL_BACKGROUND_TABS' });
+    setTimeout(refreshStatuses, 1500);
+  });
+
+  els.openSettingsBtn.addEventListener('click', openSettings);
+  els.closeSettingsBtn.addEventListener('click', () => els.settingsModal.classList.add('hidden'));
+  els.saveSettingsBtn.addEventListener('click', saveSettings);
+
+  els.testBridgeBtn.addEventListener('click', async () => {
+    els.bridgeTestResult.textContent = '连接中...';
+    try {
+      const cfg = {
+        mode: els.bridgeMode.value || 'native',
+        url: els.bridgeUrl.value.trim(),
+        token: els.bridgeToken.value.trim()
+      };
+      const res = await callBridge(cfg, '/health', null, 'GET');
+      const ws = res.workspace || '未选择（请点击顶栏“📂 选择工作区”）';
+      els.bridgeTestResult.textContent = `✅ 已连接！工作区: ${ws}`;
+      updateWorkspaceButton(res.workspace);
+    } catch (err) {
+      els.bridgeTestResult.textContent = `❌ 连接失败: ${err.message}`;
+    }
+  });
+
+  els.copyInstallCmdBtn.addEventListener('click', () => {
+    navigator.clipboard.writeText(els.nativeInstallCmd.textContent || '');
+    els.copyInstallCmdBtn.textContent = '已复制';
+    setTimeout(() => (els.copyInstallCmdBtn.textContent = '复制安装命令'), 1200);
+  });
+
+  els.pickWorkspaceBtn.addEventListener('click', async () => {
+    try {
+      const res = await callNative('pick_workspace');
+      if (res.workspace) {
+        updateWorkspaceButton(res.workspace);
+        await loadProjectRules();
+        els.agentModeToggle.checked = true;
+        // 立刻建好共享状态目录（.ai-router/STATE.md + LOG.md），所有 AI 从同一份状态起步
+        await getWorkspaceBrief();
+      }
+    } catch (err) {
+      if (/取消/.test(err.message || '')) return;
+      alert(`无法打开工作区选择器：${err.message}\n\n如尚未安装 Native Host，请先打开“设置 -> 第 4 项”复制安装命令并在 PowerShell 运行一次。`);
+    }
+  });
+
+  els.openAllTabsBtn.addEventListener('click', async () => {
+    for (const id of ['gpt-web', 'claude-web', 'gemini-web', 'grok-web']) {
+      await chrome.runtime.sendMessage({ type: 'OPEN_PROVIDER_TAB', providerId: id, active: false });
+    }
+    setTimeout(refreshStatuses, 1500);
+  });
+
+  els.personaSelect.addEventListener('change', async () => {
+    state.settings.persona = els.personaSelect.value;
+    await saveStorage();
+  });
+
+  els.reloadAllTabsBtn.addEventListener('click', async () => {
+    await chrome.runtime.sendMessage({ type: 'RELOAD_ALL_WEB_TABS' });
+    setTimeout(refreshStatuses, 2000);
+  });
+
+  els.modelSelect.addEventListener('change', () => {
+    const val = els.modelSelect.value;
+    els.routeHint.textContent =
+      val === 'auto'
+        ? '将自动分析问题类型并分配最佳可用模型'
+        : `已锁定：${PROVIDER_LABELS[val] || val}`;
+  });
+
+  els.sendBtn.addEventListener('click', () => handleSend());
+
+  els.attachFileBtn.addEventListener('click', () => {
+    els.filePickerInput.value = '';
+    els.filePickerInput.click();
+  });
+
+  els.filePickerInput.addEventListener('change', async () => {
+    const files = Array.from(els.filePickerInput.files || []);
+    for (const file of files) {
+      const isBinary = Boolean(
+        BINARY_FILE_RE.test(file.name) ||
+          (file.type && !file.type.startsWith('text') && file.type !== 'application/json')
+      );
+      const buf = await file.arrayBuffer();
+      const base64 = arrayBufferToBase64(buf);
+      let content = '';
+      if (!isBinary) {
+        const raw = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+        content = raw.length > 15000 ? raw.slice(0, 15000) + '\n... [文件过长，已截断至前 15000 字符]' : raw;
+      }
+      state.attachedFiles.push({
+        name: file.name,
+        type: file.type || 'text/plain',
+        base64,
+        content,
+        isBinary
+      });
+    }
+    renderAttachedFiles();
+    els.promptInput.focus();
+  });
+
+  els.promptInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSend();
+    }
+  });
+
+  els.promptInput.addEventListener('input', () => {
+    els.promptInput.style.height = 'auto';
+    els.promptInput.style.height = `${Math.min(els.promptInput.scrollHeight, 200)}px`;
+  });
+
+  document.querySelectorAll('.quick-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      els.promptInput.value = btn.dataset.prompt || '';
+      els.promptInput.focus();
+    });
+  });
+}
+
+init();
