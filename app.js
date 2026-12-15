@@ -549,7 +549,7 @@ function patchStreamingMessage(m) {
   }
   fillAssistantBubble(wrap, m);
   els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
-  renderToolPanel(conv);
+  renderToolPanel(getActiveConv());
 }
 
 // 三栏自由拉伸：左栏/右栏宽度可拖，中间自适应，宽度持久化
