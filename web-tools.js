@@ -472,7 +472,7 @@ export async function executeWebTool(call, webCfg = {}) {
   if (call.tool === 'web_search') {
     const query = String(call.query || '').trim();
     if (!query) throw new Error('web_search 需要 query 参数');
-    const count = Math.min(10, Math.max(1, Number(call.count) || 5));
+    const count = Math.min(10, Math.max(1, Number(call.count) || 8));
     return webSearch(query, count, cfg);
   }
   if (call.tool === 'fetch_url') {
