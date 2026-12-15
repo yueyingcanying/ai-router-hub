@@ -452,10 +452,14 @@ def handle_request(state: dict, req: dict) -> dict:
         def decode_bytes(raw: bytes) -> str:
             if not raw:
                 return ""
-            try:
-                return raw.decode("utf-8")
-            except UnicodeDecodeError:
-                return raw.decode(locale.getpreferredencoding(False) or "utf-8", errors="replace")
+            # Windows 控制台/PowerShell 管道输出常为 GBK；Python 3.15 起 locale 编码默认 UTF-8，
+            # 只靠 getpreferredencoding 回退会把 GBK 中文解成替换符，故显式试 gb18030
+            for enc in ("utf-8", "gb18030"):
+                try:
+                    return raw.decode(enc)
+                except UnicodeDecodeError:
+                    continue
+            return raw.decode(locale.getpreferredencoding(False) or "utf-8", errors="replace")
 
         stdout_str = decode_bytes(proc.stdout)
         stderr_str = decode_bytes(proc.stderr)
