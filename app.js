@@ -291,7 +291,12 @@ async function loadProjectRules() {
 }
 
 async function loadStorage() {
-  const data = await chrome.storage.local.get(['settings', 'conversations', 'activeConvId']);
+  const data = await chrome.storage.local.get(['settings', 'conversations', 'activeConvId', 'toggles']);
+  if (data.toggles) {
+    if (els.agentModeToggle) els.agentModeToggle.checked = Boolean(data.toggles.agent);
+    if (els.planModeToggle) els.planModeToggle.checked = Boolean(data.toggles.plan);
+    if (els.webModeToggle) els.webModeToggle.checked = Boolean(data.toggles.web);
+  }
   if (data.settings) {
     state.settings = {
       deepseek: { ...DEFAULT_SETTINGS.deepseek, ...data.settings.deepseek },
@@ -312,7 +317,12 @@ async function saveStorage() {
   await chrome.storage.local.set({
     settings: state.settings,
     conversations: state.conversations,
-    activeConvId: state.activeConvId
+    activeConvId: state.activeConvId,
+    toggles: {
+      agent: Boolean(els.agentModeToggle?.checked),
+      plan: Boolean(els.planModeToggle?.checked),
+      web: Boolean(els.webModeToggle?.checked)
+    }
   });
 }
 
@@ -1602,6 +1612,12 @@ async function executeAssistantTurn(conv, userText, selectedMode, attachedFiles 
         (els.agentModeToggle?.checked || els.planModeToggle?.checked || els.webModeToggle?.checked) &&
         !assistantMsg.error &&
         assistantMsg.content;
+      const togglesOff =
+        !els.agentModeToggle?.checked && !els.planModeToggle?.checked && !els.webModeToggle?.checked;
+      if (!wantTools && togglesOff && !assistantMsg.error && hasToolCallTag(assistantMsg.content || '')) {
+        assistantMsg.content +=
+          '\n\n⚠️ 检测到工具调用，但「联网」/「本地 Agent」开关未开启，未执行。打开开关后重发即可。';
+      }
       if (wantTools) {
         const calls = parseToolCalls(assistantMsg.content);
         if (calls.length > 0) {
@@ -1934,6 +1950,10 @@ async function saveSettings() {
 function bindEvents() {
   chrome.runtime.onMessage.addListener((msg) => {
     handleHubStream(msg);
+  });
+
+  [els.agentModeToggle, els.planModeToggle, els.webModeToggle].forEach((el) => {
+    el?.addEventListener('change', () => saveStorage().catch(() => {}));
   });
 
   els.newChatBtn.addEventListener('click', async () => {
