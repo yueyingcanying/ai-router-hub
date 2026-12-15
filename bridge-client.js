@@ -64,11 +64,13 @@ export function isProtectedToolPath(path) {
 
 // 喂回模型的外部数据（文件内容、命令输出、简报）里若含 <tool_call>，改写成不可执行的形式，防止模型复述后被执行
 export function defangToolTags(text) {
-  return String(text ?? '').replace(/<(\/?)tool_call>/gi, '[$1tool_call]');
+  return String(text ?? '')
+    .replace(/<(\/?)tool_call>/gi, '[$1tool_call]')
+    .replace(/<\s*(\/?)\s*[|｜]\s*DSML\s*[|｜]/gi, '[$1DSML|');
 }
 
 export function hasToolCallTag(text) {
-  return /<tool_call>/i.test(text || '');
+  return /<tool_call>|<\s*\/?\s*[|｜]\s*DSML\s*[|｜]/i.test(text || '');
 }
 
 export async function callNative(action, params = {}) {
@@ -265,21 +267,65 @@ function parseToolBody(body) {
   return null;
 }
 
-// 只认 <tool_call> 标签内的 JSON；不再扫描全文任意 {"tool":...}，杜绝复述文件/示例被当成调用
+// DeepSeek 原生 DSML 工具格式（1214 起模型偶尔不按提示词的 <tool_call>JSON 输出，改用自家格式）：
+// < | DSML | calls>< | DSML | invoke name="run_command">
+// < | DSML | parameter name="command" string="true">...</ | DSML | parameter>
+// </ | DSML | invoke></ | DSML | calls>（竖线可能是全角｜，空格可有可无）
+const DSML_INVOKE_RE = /<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s+name\s*=\s*"([^"]+)"\s*>([\s\S]*?)<\s*\/\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>/gi;
+const DSML_PARAM_RE = /<\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s+name\s*=\s*"([^"]+)"([^>]*)>([\s\S]*?)<\s*\/\s*[|｜]\s*DSML\s*[|｜]\s*parameter\s*>/gi;
+
+function unescapeXml(text) {
+  return String(text)
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function parseDsmlCalls(text) {
+  const calls = [];
+  let invoke;
+  DSML_INVOKE_RE.lastIndex = 0;
+  while ((invoke = DSML_INVOKE_RE.exec(text)) !== null) {
+    const parsed = { tool: invoke[1].trim() };
+    let param;
+    DSML_PARAM_RE.lastIndex = 0;
+    while ((param = DSML_PARAM_RE.exec(invoke[2])) !== null) {
+      const raw = unescapeXml(param[3]);
+      if (/string\s*=\s*"true"/i.test(param[2])) {
+        parsed[param[1]] = raw;
+      } else {
+        try {
+          parsed[param[1]] = JSON.parse(raw.trim());
+        } catch {
+          parsed[param[1]] = raw;
+        }
+      }
+    }
+    calls.push(parsed);
+  }
+  return calls;
+}
+
+// 只认 <tool_call> 标签内的 JSON 与 DSML invoke 块；不扫描全文任意 {"tool":...}，杜绝复述文件/示例被当成调用
 export function parseToolCalls(text) {
   if (!text) return [];
   const calls = [];
   const seen = new Set();
+  const push = (parsed) => {
+    if (!parsed || typeof parsed !== 'object' || !VALID_TOOLS.has(parsed.tool)) return;
+    const clean = { tool: parsed.tool, ...buildToolParams(parsed) };
+    const key = JSON.stringify(clean);
+    if (seen.has(key)) return;
+    seen.add(key);
+    calls.push(clean);
+  };
   const regex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
   let match;
   while ((match = regex.exec(text)) !== null) {
-    const parsed = parseToolBody(match[1]);
-    if (!parsed || typeof parsed !== 'object' || !VALID_TOOLS.has(parsed.tool)) continue;
-    const clean = { tool: parsed.tool, ...buildToolParams(parsed) };
-    const key = JSON.stringify(clean);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    calls.push(clean);
+    push(parseToolBody(match[1]));
   }
+  for (const parsed of parseDsmlCalls(text)) push(parsed);
   return calls;
 }

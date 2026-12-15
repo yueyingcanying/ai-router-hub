@@ -2344,7 +2344,7 @@ async function executeAssistantTurn(conv, userText, selectedMode, attachedFiles 
           conv.agentRound = round;
           if (round <= MAX_TOOL_ROUNDS) {
             const raw = assistantMsg.content;
-            const at = Math.max(0, raw.search(/<tool_call>/i));
+            const at = Math.max(0, raw.search(/<tool_call>|<\s*\/?\s*[|｜]\s*DSML\s*[|｜]/i));
             const snippet = defangToolTags(raw.slice(at, at + 600));
             const feedback =
               `[TOOL_PARSE_ERROR] 你上一条回复中的 tool_call 无法解析为合法 JSON，工具未执行。` +
