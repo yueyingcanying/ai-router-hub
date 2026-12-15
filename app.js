@@ -1034,6 +1034,7 @@ function renderMessages() {
     els.messagesContainer.appendChild(wrap);
   });
 
+  renderToolPanel(conv);
   els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
 }
 
@@ -1804,6 +1805,11 @@ async function processAutoTools(conv, assistantMsg) {
   }
 
   await saveStorage();
+  if (!allResolved) {
+    // 有待确认工具：自动打开工具栏并切回列表，让确认卡片直接出现
+    closeFilePreview();
+    setToolPanelOpen(true);
+  }
   renderMessages();
 
   if (allResolved && resultsForModel.length > 0 && !state.stopRequested) {
