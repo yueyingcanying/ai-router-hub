@@ -35,7 +35,7 @@ const DEFAULT_SETTINGS = {
   deepseek: {
     apiKey: '',
     baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1',
-    model: 'deepseek-v4.1-flash'
+    model: 'deepseek-v4.1-flash-1214'
   },
   qwen: {
     apiKey: '',
@@ -308,6 +308,10 @@ async function loadStorage() {
       customSystemPrompt: data.settings.customSystemPrompt || '',
       routeRules: { ...DEFAULT_ROUTE_RULES, ...data.settings.routeRules }
     };
+    // 旧默认模型名迁移到 1214（用户手动改过的其他值不动）
+    if (state.settings.deepseek.model === 'deepseek-v4.1-flash') {
+      state.settings.deepseek.model = 'deepseek-v4.1-flash-1214';
+    }
   }
   state.conversations = Array.isArray(data.conversations) ? data.conversations : [];
   state.activeConvId = data.activeConvId || (state.conversations[0]?.id ?? null);
