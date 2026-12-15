@@ -14,6 +14,7 @@
       <symbol id="i-panel-left-open" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/></symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
       <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
       <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></symbol>
       <symbol id="i-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol>
       <symbol id="i-clipboard-list" viewBox="0 0 24 24"><rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></symbol>
@@ -97,6 +98,10 @@
           <label class="agent-toggle" title="先只读调研并输出修改计划，等你批准后再动手改文件">
             <input type="checkbox" id="planModeToggle" />
             <span class="toggle-label"><svg class="icon" aria-hidden="true"><use href="#i-clipboard-list"></use></svg><span>Plan 模式</span></span>
+          </label>
+          <label class="agent-toggle" title="开启后，API 模型可联网搜索并抓取网页（Agent/Plan 模式下 API 模型默认可用；网页端模型用站点自带搜索）">
+            <input type="checkbox" id="webModeToggle" />
+            <span class="toggle-label"><svg class="icon" aria-hidden="true"><use href="#i-globe"></use></svg><span>联网</span></span>
           </label>
           <button id="pickWorkspaceBtn" class="btn-secondary btn-sm" title="弹出系统文件夹选择框切换本地工作区">
             <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span>选择工作区</span>
@@ -298,6 +303,25 @@
               </label>
             </div>
           </details>
+        </div>
+
+        <div class="settings-section">
+          <h3>5. 联网搜索（web_search / fetch_url）</h3>
+          <p class="hint-text">
+            搜索请求从扩展直接发出，继承 Chrome 的代理设置。挂代理时选「代理优先」（DuckDuckGo 在前），不挂代理选「直连优先」（Bing 国内版在前、不用 DuckDuckGo），拿不准就「自动」。填了 Tavily Key 时优先走 Tavily（免费档每月 1000 次基础搜索，注册地址 app.tavily.com）。
+          </p>
+          <div class="form-grid">
+            <label>搜索源顺序
+              <select id="webSourceMode" class="model-select">
+                <option value="auto">自动（Bing → DuckDuckGo）</option>
+                <option value="proxy">代理优先（DuckDuckGo → Bing）</option>
+                <option value="direct">直连优先（只用 Bing 国内版）</option>
+              </select>
+            </label>
+            <label>Tavily API Key（可选）
+              <input type="password" id="tavilyKey" placeholder="tvly-...（留空则用免费搜索源）" />
+            </label>
+          </div>
         </div>
       </div>
       <div class="modal-footer">

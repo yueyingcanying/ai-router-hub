@@ -17,8 +17,11 @@
 | `list_dir` / `read_file` | 列目录、读文件 | 自动 |
 | `write_file` / `edit_file` | 写、改文件 | 需确认（可开自动批准；受保护路径如 `.git/`、`package.json` 永远需确认） |
 | `delete_file` / `run_command` | 删文件、执行命令 | 永远需确认 |
+| `web_search` / `fetch_url` | 联网搜索、抓网页正文 | 自动（疑似密钥外发、读文件后抓陌生 URL 需确认） |
 
 Plan 模式只允许只读工具，先出计划、批准后再执行。
+
+联网工具在扩展内直接发请求（继承 Chrome 代理设置）：顶栏「联网」开关开启时所有模型可用，Agent/Plan 模式下 API 模型默认可用、网页端模型用站点自带搜索。搜索源顺序可在设置里切换自动 / 代理优先 / 直连优先，填 Tavily Key 时优先走 Tavily。安全边界：请求不带 cookie、只抓 https 公网地址、网页内容按不可信数据处理；会话摄入网页内容后，所有写/删/命令一律人工确认。
 
 ## Token 与缓存
 
@@ -54,6 +57,7 @@ background.js                 后台：标签页调度、消息来源校验
 adapters/                     各网页端 DOM 适配器（common 为共享逻辑）
 api-client.js                 OpenAI 兼容 API 流式调用 + usage 解析
 bridge-client.js              工具解析（容错弯引号）、参数白名单、桥接调用
+web-tools.js                  联网搜索 / 网页抓取（搜索源切换、SSRF 防护、熔断缓存）
 router.js                     Auto 路由分类与优先级
 personas.js                   人设预设
 bridge/                       Native Host / HTTP Bridge（Python）
@@ -66,5 +70,7 @@ bridge/                       Native Host / HTTP Bridge（Python）
 - `run_command` 经 shell 执行，确认卡片是主要防线，批准前请看清命令。
 
 ## 版本
+
+v1.2.8（2026-12-15）：联网工具 web_search / fetch_url（搜索源自动/代理/直连三档、Tavily 可选、会话污点标记、Markdown 表格渲染）。
 
 v1.2.7（2026-12-14）：经 Claude Opus 5.5 三轮安全审查后修复工具越权、受保护路径、命令通道等问题；简报 Snapshot+Delta 与缓存用量显示；接入 MiniMax-M4。

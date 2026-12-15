@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AI Router Hub",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "description": "统一单框 AI 聚合工作台：Auto 智能路由 + GPT/Claude/Gemini/Grok 网页额度 + DeepSeek/Qwen 直连 API + 所有 AI 共享同一本地工作区（STATE/LOG 交接）",
   "permissions": [
     "storage",
