@@ -481,6 +481,66 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;');
 }
 
+function renderInlineLite(text) {
+  return escapeHtml(text)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+}
+
+// 把一行表格拆成单元格：\| 是转义的竖线、行内代码里的 | 不算分隔符
+function splitTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells = [];
+  let cur = '';
+  let inCode = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\' && s[i + 1] === '|') {
+      cur += '|';
+      i++;
+    } else if (ch === '`') {
+      inCode = !inCode;
+      cur += ch;
+    } else if (ch === '|' && !inCode) {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+// 分隔行（如 |---|:---:|---:|）返回每列对齐方式，不是分隔行返回 null
+function parseTableSeparator(line) {
+  if (!line || !line.includes('-')) return null;
+  const cells = splitTableRow(line);
+  if (!cells.length || !cells.every((c) => /^:?-+:?$/.test(c))) return null;
+  return cells.map((c) => {
+    const left = c.startsWith(':');
+    const right = c.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    return 'left';
+  });
+}
+
+function renderTableHtml(headerCells, aligns, bodyRows) {
+  const cellHtml = (tag, cell, align) =>
+    `<${tag}${align && align !== 'left' ? ` style="text-align:${align}"` : ''}>${renderInlineLite(cell)}</${tag}>`;
+  const head = headerCells.map((c, i) => cellHtml('th', c, aligns[i])).join('');
+  const body = bodyRows
+    .map((row) => {
+      const cells = headerCells.map((_, i) => row[i] ?? '');
+      return `<tr>${cells.map((c, i) => cellHtml('td', c, aligns[i])).join('')}</tr>`;
+    })
+    .join('');
+  return `<table><thead><tr>${head}</tr></thead>${body ? `<tbody>${body}</tbody>` : ''}</table>`;
+}
+
 function renderMarkdownLite(text) {
   if (!text) return '';
   const blocks = [];
@@ -490,15 +550,40 @@ function renderMarkdownLite(text) {
     return `@@CODE_BLOCK_${idx}@@`;
   });
 
-  let html = escapeHtml(placeholderText)
-    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\n/g, '<br>');
+  const lines = placeholderText.split('\n');
+  const parts = [];
+  let textBuf = [];
+  const flushText = () => {
+    while (textBuf.length && !textBuf[0].trim()) textBuf.shift();
+    while (textBuf.length && !textBuf[textBuf.length - 1].trim()) textBuf.pop();
+    if (!textBuf.length) return;
+    parts.push(renderInlineLite(textBuf.join('\n')).replace(/\n/g, '<br>'));
+    textBuf = [];
+  };
 
+  for (let i = 0; i < lines.length; i++) {
+    const aligns = i + 1 < lines.length ? parseTableSeparator(lines[i + 1]) : null;
+    const headerCells = aligns && lines[i].includes('|') ? splitTableRow(lines[i]) : null;
+    if (aligns && headerCells.length === aligns.length && headerCells.length >= 2) {
+      flushText();
+      const bodyRows = [];
+      let j = i + 2;
+      while (j < lines.length && lines[j].trim() && lines[j].includes('|')) {
+        bodyRows.push(splitTableRow(lines[j]));
+        j++;
+      }
+      parts.push(renderTableHtml(headerCells, aligns, bodyRows));
+      i = j - 1;
+    } else {
+      textBuf.push(lines[i]);
+    }
+  }
+  flushText();
+
+  let html = parts.join('');
   blocks.forEach((blockHtml, idx) => {
     html = html.replace(`@@CODE_BLOCK_${idx}@@`, () => blockHtml);
   });
-
   return html;
 }
 
