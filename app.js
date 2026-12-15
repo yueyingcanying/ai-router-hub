@@ -590,7 +590,7 @@ function renderMarkdownLite(text) {
   for (let i = 0; i < lines.length; i++) {
     const aligns = i + 1 < lines.length ? parseTableSeparator(lines[i + 1]) : null;
     const headerCells = aligns && lines[i].includes('|') ? splitTableRow(lines[i]) : null;
-    if (aligns && headerCells.length === aligns.length && headerCells.length >= 2) {
+    if (aligns && headerCells && headerCells.length === aligns.length && headerCells.length >= 2) {
       flushText();
       const bodyRows = [];
       let j = i + 2;
