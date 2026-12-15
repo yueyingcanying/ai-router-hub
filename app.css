@@ -3513,3 +3513,337 @@ input[type="password"]:focus,
     transform: translateX(10px);
   }
 }
+
+/* =========================================================
+   Diff 标注 / 发送动画 / 回到最新（2026-12-15 合并方案）
+   追加于按钮手感覆盖层之后，不修改覆盖层本身
+   ========================================================= */
+
+.main {
+  position: relative;
+}
+
+/* ---------- 回到最新悬浮按钮 ---------- */
+.back-to-latest {
+  position: absolute;
+  right: 24px;
+  z-index: 30;
+  padding: 7px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  animation: back-to-latest-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: var(--transition), transform 220ms cubic-bezier(0.34, 1.3, 0.64, 1);
+}
+.back-to-latest:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.back-to-latest:active {
+  transform: scale(0.96);
+  transition-duration: 70ms;
+}
+.back-to-latest.has-new {
+  border-color: var(--accent-border);
+  color: var(--accent-hover);
+}
+.back-to-latest.hidden {
+  display: none;
+}
+@keyframes back-to-latest-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ---------- 发送气泡动画 ---------- */
+.send-fly-clone {
+  position: fixed;
+  z-index: 60;
+  margin: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.send-fly-clone .msg-bubble {
+  width: 100%;
+  max-width: 100%;
+}
+.msg-bubble-anim-hidden {
+  visibility: hidden;
+}
+.msg-enter {
+  animation: msg-enter-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.msg-enter-long {
+  animation: msg-enter-long-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes msg-enter-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes msg-enter-long-in {
+  from { opacity: 0.65; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ---------- 中间栏 diff 统计可点击 ---------- */
+.diff-stat-prefix {
+  color: var(--text-faint);
+}
+.diff-stat-file {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.diff-stat-file:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.diff-pending {
+  color: var(--warn, #d8a24a);
+  font-size: 11.5px;
+}
+
+/* ---------- 工具卡页签 ---------- */
+.tool-tabs {
+  display: flex;
+  gap: 2px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.tool-tab {
+  padding: 4px 10px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: var(--transition), transform 160ms var(--ease);
+}
+.tool-tab:hover {
+  color: var(--text-primary);
+}
+.tool-tab:active {
+  transform: scale(0.96);
+  transition-duration: 60ms;
+}
+.tool-tab.active {
+  color: var(--accent-hover);
+  border-bottom-color: var(--accent);
+}
+.tool-card .hidden {
+  display: none;
+}
+.tool-card-actions-pending {
+  position: sticky;
+  bottom: 0;
+  padding-top: 8px;
+  background: var(--bg-elev);
+}
+.btn-danger-solid {
+  font-weight: 600;
+}
+.tool-card-locate {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px var(--accent-border);
+}
+
+/* ---------- Diff 视图 ---------- */
+.tool-panel {
+  container-name: toolpanel;
+  container-type: inline-size;
+}
+.diff-wrap {
+  --diff-add-bg: rgba(66, 184, 131, 0.10);
+  --diff-add-emphasis: rgba(66, 184, 131, 0.24);
+  --diff-del-bg: rgba(238, 100, 110, 0.10);
+  --diff-del-emphasis: rgba(238, 100, 110, 0.24);
+  margin-bottom: 10px;
+}
+.diff-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-bottom: 6px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+.diff-title {
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+.diff-head-stat {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.diff-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.diff-nav-btn {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-raised);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: var(--transition), transform 160ms var(--ease);
+}
+.diff-nav-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.diff-nav-btn:active {
+  transform: scale(0.92);
+  transition-duration: 60ms;
+}
+.diff-view {
+  position: relative;
+  max-height: 480px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.6;
+  tab-size: 2;
+}
+.diff-view.diff-preview-pending {
+  max-height: min(240px, 35dvh);
+}
+.diff-row {
+  display: grid;
+  grid-template-columns: 34px 16px minmax(0, 1fr);
+  align-items: start;
+  padding: 0 6px 0 0;
+}
+.diff-ln-old {
+  display: none;
+}
+.diff-ln {
+  padding-right: 6px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1.85;
+  text-align: right;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.diff-sign {
+  width: 16px;
+  text-align: center;
+  user-select: none;
+  font-weight: 600;
+}
+.diff-code {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+.diff-row-add {
+  background: var(--diff-add-bg);
+}
+.diff-row-add .diff-sign {
+  color: #79d4a5;
+}
+.diff-row-del {
+  background: var(--diff-del-bg);
+}
+.diff-row-del .diff-sign {
+  color: #ed939b;
+}
+.diff-row-ctx .diff-code {
+  color: var(--text-muted);
+}
+.diff-word-add {
+  background: var(--diff-add-emphasis);
+  border-radius: 2px;
+}
+.diff-word-del {
+  background: var(--diff-del-emphasis);
+  border-radius: 2px;
+}
+.diff-fold {
+  padding: 2px 0;
+  color: var(--text-faint);
+  font-size: 11px;
+  text-align: center;
+  user-select: none;
+}
+.diff-note {
+  margin-top: 6px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.diff-expand-line {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-raised);
+  color: var(--accent);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.diff-expand-line:hover {
+  background: var(--bg-hover);
+}
+
+/* edit 局部 diff：不显示行号 */
+.diff-view.diff-local .diff-row {
+  grid-template-columns: 16px minmax(0, 1fr);
+}
+.diff-view.diff-local .diff-ln {
+  display: none;
+}
+
+/* 右栏宽度分档行号（容器查询） */
+@container toolpanel (max-width: 359px) {
+  .diff-row {
+    grid-template-columns: 16px minmax(0, 1fr);
+  }
+  .diff-ln {
+    display: none;
+  }
+  .diff-view {
+    font-size: 11.5px;
+  }
+}
+@container toolpanel (min-width: 520px) {
+  .diff-row {
+    grid-template-columns: 30px 30px 16px minmax(0, 1fr);
+  }
+  .diff-ln-old {
+    display: block;
+  }
+  .diff-view.diff-local .diff-row {
+    grid-template-columns: 16px minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .back-to-latest,
+  .msg-enter,
+  .msg-enter-long {
+    animation: none;
+  }
+}

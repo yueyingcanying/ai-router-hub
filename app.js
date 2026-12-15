@@ -79,6 +79,8 @@ const state = {
   isToolRunning: false,
   showHiddenContext: false,
   stopRequested: false,
+  followBottom: true,
+  hasNewBelow: false,
   toolPanelOpen: localStorage.getItem('hubToolPanelOpen') === '1',
   sidebarOpen: localStorage.getItem('hubSidebarOpen') !== '0'
 };
@@ -470,10 +472,13 @@ function renderHistory() {
 
     item.append(title, del);
     item.addEventListener('click', async () => {
+      finishSendAnim();
+      setFollowBottom(true);
       state.activeConvId = conv.id;
       await saveStorage();
       renderHistory();
       renderMessages();
+      scrollChatToBottom(true);
     });
 
     els.historyList.appendChild(item);
@@ -663,7 +668,7 @@ function patchStreamingMessage(m) {
     return;
   }
   fillAssistantBubble(wrap, m);
-  els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+  scrollChatToBottom();
   renderToolPanel(getActiveConv());
 }
 
@@ -747,6 +752,571 @@ function setToolPanelOpen(open) {
   if (open) renderToolPanel(getActiveConv());
 }
 
+// =========================================================
+// Diff 标注 + 发送动画 + 回到最新（2026-12-15 合并方案）
+// =========================================================
+
+// === PURE-CORE-BEGIN ===
+// 纯函数区：diff 计算与滚动跟随判断，可抽出做 Node 单元测试
+const DIFF_LCS_PRODUCT_CAP = 400000;
+const DIFF_WORD_PRODUCT_CAP = 10000;
+const FOLLOW_BOTTOM_THRESHOLD = 80;
+
+function splitDiffLines(text) {
+  const s = String(text ?? '');
+  if (s === '') return [];
+  const lines = s.split('\n');
+  if (s.endsWith('\n')) lines.pop();
+  return lines;
+}
+
+// 逐行 diff：先剥相同头尾，中段 LCS；中段规模超上限降级整段红删绿加
+function computeLineDiff(beforeText, afterText) {
+  const a = splitDiffLines(beforeText);
+  const b = splitDiffLines(afterText);
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (
+    tail < a.length - head &&
+    tail < b.length - head &&
+    a[a.length - 1 - tail] === b[b.length - 1 - tail]
+  ) tail++;
+
+  const rows = [];
+  for (let i = 0; i < head; i++) rows.push({ type: 'ctx', text: a[i], oldNo: i + 1, newNo: i + 1 });
+
+  const aMid = a.slice(head, a.length - tail);
+  const bMid = b.slice(head, b.length - tail);
+  let degraded = false;
+  if (aMid.length * bMid.length > DIFF_LCS_PRODUCT_CAP) {
+    degraded = true;
+    aMid.forEach((t, i) => rows.push({ type: 'del', text: t, oldNo: head + i + 1, newNo: null }));
+    bMid.forEach((t, i) => rows.push({ type: 'add', text: t, oldNo: null, newNo: head + i + 1 }));
+  } else if (aMid.length || bMid.length) {
+    // LCS DP（只存长度表，回溯生成行）
+    const n = aMid.length;
+    const m = bMid.length;
+    const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = aMid[i] === bMid[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (aMid[i] === bMid[j]) {
+        rows.push({ type: 'ctx', text: aMid[i], oldNo: head + i + 1, newNo: head + j + 1 });
+        i++; j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        rows.push({ type: 'del', text: aMid[i], oldNo: head + i + 1, newNo: null });
+        i++;
+      } else {
+        rows.push({ type: 'add', text: bMid[j], oldNo: null, newNo: head + j + 1 });
+        j++;
+      }
+    }
+    while (i < n) { rows.push({ type: 'del', text: aMid[i], oldNo: head + i + 1, newNo: null }); i++; }
+    while (j < m) { rows.push({ type: 'add', text: bMid[j], oldNo: null, newNo: head + j + 1 }); j++; }
+  }
+
+  for (let i = 0; i < tail; i++) {
+    rows.push({
+      type: 'ctx',
+      text: a[a.length - tail + i],
+      oldNo: a.length - tail + i + 1,
+      newNo: b.length - tail + i + 1
+    });
+  }
+  let add = 0;
+  let del = 0;
+  rows.forEach((r) => { if (r.type === 'add') add++; else if (r.type === 'del') del++; });
+  return { rows, add, del, degraded };
+}
+
+// 上下文折叠：改动上下各保留 ctxLines 行，其余未改动段折叠为 fold 项
+function collapseDiffContext(rows, ctxLines = 3) {
+  const keep = new Array(rows.length).fill(false);
+  rows.forEach((r, i) => {
+    if (r.type !== 'ctx') {
+      for (let k = Math.max(0, i - ctxLines); k <= Math.min(rows.length - 1, i + ctxLines); k++) keep[k] = true;
+    }
+  });
+  const items = [];
+  let foldCount = 0;
+  const flushFold = () => {
+    if (foldCount > 0) items.push({ type: 'fold', count: foldCount });
+    foldCount = 0;
+  };
+  rows.forEach((r, i) => {
+    if (keep[i]) { flushFold(); items.push(r); } else foldCount++;
+  });
+  flushFold();
+  return items;
+}
+
+function tokenizeDiffLine(line) {
+  return String(line).match(/[A-Za-z_$][\w$]*|\d+(?:\.\d+)?|\s+|./gu) || [];
+}
+
+// 词级高亮：相邻 del/add 行配对，相似才做 token 对比；返回 null 表示不做
+function wordDiffSegments(delText, addText) {
+  if (delText.length > 500 || addText.length > 500) return null;
+  const a = tokenizeDiffLine(delText);
+  const b = tokenizeDiffLine(addText);
+  if (!a.length || !b.length || a.length * b.length > DIFF_WORD_PRODUCT_CAP) return null;
+  const n = a.length;
+  const m = b.length;
+  const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  // 相似度：公共 token 字符占比太低说明两行根本不是一回事，不做词级
+  let commonChars = 0;
+  const delSegs = [];
+  const addSegs = [];
+  const pushSeg = (segs, text, changed) => {
+    const last = segs[segs.length - 1];
+    if (last && last.changed === changed) last.text += text;
+    else segs.push({ text, changed });
+  };
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      commonChars += a[i].length;
+      pushSeg(delSegs, a[i], false);
+      pushSeg(addSegs, b[j], false);
+      i++; j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      pushSeg(delSegs, a[i], true);
+      i++;
+    } else {
+      pushSeg(addSegs, b[j], true);
+      j++;
+    }
+  }
+  while (i < n) { pushSeg(delSegs, a[i], true); i++; }
+  while (j < m) { pushSeg(addSegs, b[j], true); j++; }
+  const similarity = commonChars / Math.max(delText.length, addText.length, 1);
+  if (similarity < 0.35) return null;
+  return { delSegs, addSegs };
+}
+
+// 距底距离与跟随状态转换（纯函数）
+function distanceFromBottom(scrollHeight, scrollTop, clientHeight) {
+  return Math.max(0, scrollHeight - scrollTop - clientHeight);
+}
+function nextFollowState(following, distFromBottom, threshold = FOLLOW_BOTTOM_THRESHOLD) {
+  return distFromBottom <= threshold ? true : false;
+}
+// === PURE-CORE-END ===
+
+const FILE_MOD_TOOLS = new Set(['edit_file', 'write_file', 'delete_file']);
+const DIFF_STORE_CAP = 20000;
+const toolCardTab = new WeakMap(); // tc -> 'diff'|'result'|'params'
+const diffLoadingSet = new Set(); // 正在预读原文件的 tc，避免重复触发
+const animatingMessageIds = new Set(); // 发送 FLIP 中需隐藏真气泡的消息 id
+const enteredAssistantIds = new Set(); // 已做过入场动画的助手消息 id
+let activeSendAnim = null; // { id, convId, clone, finish }
+let locateToolRef = null; // { tc, until }
+let backToLatestBtn = null;
+
+function ensureMsgId(m) {
+  if (!m.id) m.id = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return m.id;
+}
+
+function prefersReducedMotion() {
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+// ---------- 滚动跟随 / 回到最新 ----------
+function shouldAutoScroll() {
+  return state.followBottom && !activeSendAnim;
+}
+
+function scrollChatToBottom(force = false) {
+  if (!force && !shouldAutoScroll()) {
+    if (!state.followBottom) markNewBelow();
+    return;
+  }
+  els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+}
+
+function markNewBelow() {
+  if (state.followBottom || state.hasNewBelow) return;
+  state.hasNewBelow = true;
+  updateBackToLatestBtn();
+}
+
+function updateBackToLatestBtn() {
+  if (!backToLatestBtn) return;
+  const show = !state.followBottom;
+  backToLatestBtn.classList.toggle('hidden', !show);
+  if (show) {
+    backToLatestBtn.textContent = state.hasNewBelow ? '↓ 有新回复' : '↓ 回到最新';
+    backToLatestBtn.classList.toggle('has-new', Boolean(state.hasNewBelow));
+    const composer = document.querySelector('.composer-wrap');
+    const offset = (composer?.offsetHeight || 120) + 14;
+    backToLatestBtn.style.bottom = `${offset}px`;
+  }
+}
+
+function setFollowBottom(follow, { scroll = false, smooth = false } = {}) {
+  state.followBottom = follow;
+  if (follow) state.hasNewBelow = false;
+  updateBackToLatestBtn();
+  if (scroll) {
+    if (smooth && !prefersReducedMotion()) {
+      els.chatScroll.scrollTo({ top: els.chatScroll.scrollHeight, behavior: 'smooth' });
+    } else {
+      els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+    }
+  }
+}
+
+function setupBackToLatest() {
+  const main = els.chatScroll.parentElement;
+  if (!main || backToLatestBtn) return;
+  backToLatestBtn = document.createElement('button');
+  backToLatestBtn.type = 'button';
+  backToLatestBtn.className = 'back-to-latest hidden';
+  backToLatestBtn.textContent = '↓ 回到最新';
+  backToLatestBtn.addEventListener('click', () => {
+    setFollowBottom(true, { scroll: true, smooth: true });
+  });
+  main.appendChild(backToLatestBtn);
+
+  els.chatScroll.addEventListener('scroll', () => {
+    const dist = distanceFromBottom(
+      els.chatScroll.scrollHeight, els.chatScroll.scrollTop, els.chatScroll.clientHeight
+    );
+    const next = nextFollowState(state.followBottom, dist);
+    if (next !== state.followBottom) {
+      state.followBottom = next;
+      if (next) state.hasNewBelow = false;
+      updateBackToLatestBtn();
+    }
+  }, { passive: true });
+
+  // 用户主动滚动 / 窗口尺寸变化：立即收尾发送动画
+  els.chatScroll.addEventListener('wheel', () => finishSendAnim(), { passive: true });
+  els.chatScroll.addEventListener('touchmove', () => finishSendAnim(), { passive: true });
+  window.addEventListener('resize', () => {
+    finishSendAnim();
+    updateBackToLatestBtn();
+  });
+}
+
+// ---------- Diff 数据准备 ----------
+function storeDiffSnapshot(tc, before, after, beforeState) {
+  // 先用完整文本算统计，再截断存储；刷新后按截断文本重算并标注不完整
+  const full = computeLineDiff(before, after);
+  tc.diffAdd = full.add;
+  tc.diffDel = full.del;
+  tc.diffDegraded = full.degraded;
+  tc.diffBeforeState = beforeState;
+  tc.diffTruncated = before.length > DIFF_STORE_CAP || after.length > DIFF_STORE_CAP;
+  tc.diffBefore = before.slice(0, DIFF_STORE_CAP);
+  tc.diffAfter = after.slice(0, DIFF_STORE_CAP);
+}
+
+// write/delete 执行前（或待确认预览时）预读原文件；只读，不绕过审批
+async function prepareDiffSnapshot(tc) {
+  const tool = tc.call.tool;
+  if (!FILE_MOD_TOOLS.has(tool)) return;
+  if (tool === 'edit_file') {
+    if (tc.diffBeforeState === undefined) {
+      tc.diffLocal = true;
+      storeDiffSnapshot(tc, tc.call.target || '', tc.call.replacement || '', 'ok');
+    }
+    return;
+  }
+  if (tc.diffBeforeState !== undefined || diffLoadingSet.has(tc)) return;
+  diffLoadingSet.add(tc);
+  try {
+    const res = await executeBridgeTool(state.settings.bridge, { tool: 'read_file', path: tc.call.path });
+    const content = typeof res?.content === 'string' ? res.content : '';
+    const partial = content.includes('已截断至前 60000 字符');
+    const after = tool === 'write_file' ? (tc.call.content || '') : '';
+    storeDiffSnapshot(tc, content, after, partial ? 'partial' : 'ok');
+    if (partial) tc.diffTruncated = true;
+  } catch (err) {
+    const msg = String(err?.message || err);
+    const after = tool === 'write_file' ? (tc.call.content || '') : '';
+    if (/文件不存在|not found|no such/i.test(msg)) {
+      storeDiffSnapshot(tc, '', after, 'missing');
+    } else {
+      tc.diffBeforeState = 'error';
+      tc.diffError = msg;
+      tc.diffAfter = after.slice(0, DIFF_STORE_CAP);
+    }
+  } finally {
+    diffLoadingSet.delete(tc);
+  }
+}
+
+// ---------- Diff 视图渲染 ----------
+function diffLineCodeEl(row, wordSegs) {
+  const code = document.createElement('span');
+  code.className = 'diff-code';
+  const renderSegs = (segs) => {
+    segs.forEach((s) => {
+      if (s.changed) {
+        const mark = document.createElement('span');
+        mark.className = row.type === 'add' ? 'diff-word-add' : 'diff-word-del';
+        mark.textContent = s.text;
+        code.appendChild(mark);
+      } else {
+        code.appendChild(document.createTextNode(s.text));
+      }
+    });
+  };
+  if (wordSegs) {
+    renderSegs(wordSegs);
+  } else if (row.text.length > 500) {
+    // 病态长行：折叠中段，保留首尾，可展开
+    const head = row.text.slice(0, 200);
+    const tail = row.text.slice(-120);
+    code.appendChild(document.createTextNode(`${head} … `));
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'diff-expand-line';
+    btn.textContent = `展开此行 · ${row.text.length} 字符`;
+    btn.addEventListener('click', () => {
+      code.textContent = row.text;
+    });
+    code.append(btn, document.createTextNode(` … ${tail}`));
+  } else {
+    code.textContent = row.text || ' ';
+  }
+  return code;
+}
+
+function buildDiffView(tc) {
+  const wrap = document.createElement('div');
+  wrap.className = 'diff-wrap';
+
+  const head = document.createElement('div');
+  head.className = 'diff-head';
+  const title = document.createElement('span');
+  title.className = 'diff-title';
+  const stateLabel = tc.status === 'pending' ? '预计改动' : tc.status === 'done' ? '已执行改动' : '改动';
+  const localLabel = tc.diffLocal ? ' · 局部改动（无文件行号）' : '';
+  const newLabel = tc.diffBeforeState === 'missing' ? ' · 新文件' : '';
+  title.textContent = `${stateLabel}${localLabel}${newLabel}`;
+  head.appendChild(title);
+  if (tc.diffAdd != null || tc.diffDel != null) {
+    const stat = document.createElement('span');
+    stat.className = 'diff-head-stat';
+    stat.textContent = `+${tc.diffAdd || 0} −${tc.diffDel || 0}`;
+    head.appendChild(stat);
+  }
+  wrap.appendChild(head);
+
+  if (tc.diffBeforeState === 'error') {
+    const note = document.createElement('div');
+    note.className = 'diff-note';
+    note.textContent = `无法获取原文件，改动预览不可用${tc.diffError ? `（${tc.diffError}）` : ''}`;
+    wrap.appendChild(note);
+    return wrap;
+  }
+  if (tc.diffBeforeState === undefined) {
+    const note = document.createElement('div');
+    note.className = 'diff-note';
+    note.textContent = diffLoadingSet.has(tc) ? '正在读取原文件…' : '无改动快照（旧记录），预览不可用';
+    wrap.appendChild(note);
+    return wrap;
+  }
+
+  const before = tc.call.tool === 'edit_file' ? (tc.call.target || '') : (tc.diffBefore || '');
+  const after = tc.call.tool === 'edit_file' ? (tc.call.replacement || '') : (tc.diffAfter || '');
+  const { rows, degraded } = computeLineDiff(before, after);
+  const items = collapseDiffContext(rows, 3);
+
+  // 词级高亮配对：连续 del 块与紧随的 add 块按序配对
+  const wordMap = new Map();
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].type !== 'del') continue;
+    let j = i;
+    const dels = [];
+    while (j < items.length && items[j].type === 'del') dels.push(items[j++]);
+    const adds = [];
+    while (j < items.length && items[j].type === 'add') adds.push(items[j++]);
+    const pairs = Math.min(dels.length, adds.length);
+    for (let k = 0; k < pairs; k++) {
+      const seg = wordDiffSegments(dels[k].text, adds[k].text);
+      if (seg) {
+        wordMap.set(dels[k], seg.delSegs);
+        wordMap.set(adds[k], seg.addSegs);
+      }
+    }
+    i = j - 1;
+  }
+
+  const view = document.createElement('div');
+  view.className = 'diff-view' + (tc.diffLocal ? ' diff-local' : '') +
+    (tc.status === 'pending' ? ' diff-preview-pending' : '');
+
+  const blockEls = [];
+  let inBlock = false;
+  items.forEach((item) => {
+    if (item.type === 'fold') {
+      inBlock = false;
+      const fold = document.createElement('div');
+      fold.className = 'diff-fold';
+      fold.textContent = `··· ${item.count} 行未改动 ···`;
+      view.appendChild(fold);
+      return;
+    }
+    const rowEl = document.createElement('div');
+    rowEl.className = `diff-row diff-row-${item.type}`;
+    if (item.type !== 'ctx' && !inBlock) {
+      rowEl.classList.add('diff-block-start');
+      blockEls.push(rowEl);
+      inBlock = true;
+    } else if (item.type === 'ctx') {
+      inBlock = false;
+    }
+    const lnOld = document.createElement('span');
+    lnOld.className = 'diff-ln diff-ln-old';
+    lnOld.textContent = item.oldNo ?? '';
+    const lnNew = document.createElement('span');
+    lnNew.className = 'diff-ln diff-ln-new';
+    lnNew.textContent = item.newNo ?? '';
+    const sign = document.createElement('span');
+    sign.className = 'diff-sign';
+    sign.textContent = item.type === 'add' ? '+' : item.type === 'del' ? '−' : '';
+    rowEl.append(lnOld, lnNew, sign, diffLineCodeEl(item, wordMap.get(item)));
+    view.appendChild(rowEl);
+  });
+
+  if (blockEls.length > 1) {
+    const nav = document.createElement('span');
+    nav.className = 'diff-nav';
+    let cur = 0;
+    const label = document.createElement('span');
+    label.textContent = `改动 1 / ${blockEls.length}`;
+    const mkBtn = (text, delta) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'diff-nav-btn';
+      b.textContent = text;
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        cur = Math.min(blockEls.length - 1, Math.max(0, cur + delta));
+        label.textContent = `改动 ${cur + 1} / ${blockEls.length}`;
+        view.scrollTop = Math.max(0, blockEls[cur].offsetTop - view.offsetTop - 4);
+      });
+      return b;
+    };
+    nav.append(label, mkBtn('↑', -1), mkBtn('↓', 1));
+    head.appendChild(nav);
+  }
+
+  wrap.appendChild(view);
+
+  const notes = [];
+  if (degraded || tc.diffDegraded) notes.push('改动规模过大，已降级为整段红删绿加显示');
+  if (tc.diffTruncated) notes.push('快照已截断存储，刷新后预览可能不完整（统计为完整值）');
+  if (tc.diffBeforeState === 'partial') notes.push('原文件过长，预读内容不完整');
+  notes.forEach((t) => {
+    const note = document.createElement('div');
+    note.className = 'diff-note';
+    note.textContent = t;
+    wrap.appendChild(note);
+  });
+  return wrap;
+}
+
+function locateFileCard(path) {
+  const conv = getActiveConv();
+  if (!conv) return;
+  let latestDone = null;
+  let latestPending = null;
+  (conv.messages || []).forEach((m) => {
+    (m.toolCalls || []).forEach((tc) => {
+      if (!FILE_MOD_TOOLS.has(tc.call.tool) || tc.call.path !== path) return;
+      if (tc.status === 'pending') latestPending = tc;
+      else if (tc.status === 'done') latestDone = tc;
+    });
+  });
+  const target = latestPending || latestDone;
+  if (!target) return;
+  closeFilePreview();
+  setToolPanelOpen(true);
+  locateToolRef = { tc: target, until: Date.now() + 900 };
+  renderToolPanel(conv);
+  setTimeout(() => {
+    if (locateToolRef?.tc === target) locateToolRef = null;
+  }, 950);
+}
+
+// ---------- 发送气泡动画 ----------
+function finishSendAnim() {
+  if (!activeSendAnim) return;
+  const anim = activeSendAnim;
+  activeSendAnim = null;
+  animatingMessageIds.delete(anim.id);
+  anim.clone?.remove();
+  const wrap = els.messagesContainer.querySelector(`.msg[data-msg-id="${anim.id}"]`);
+  wrap?.querySelector('.msg-bubble')?.classList.remove('msg-bubble-anim-hidden');
+}
+
+function startSendAnimation({ msgId, convId, displayText, startRect, inputTextHeight, inputScrolled }) {
+  finishSendAnim(); // 连续快速发送：上一条立即收尾
+  if (prefersReducedMotion()) return;
+  const wrap = els.messagesContainer.querySelector(`.msg[data-msg-id="${msgId}"]`);
+  const bubble = wrap?.querySelector('.msg-bubble');
+  if (!bubble) return;
+  const target = bubble.getBoundingClientRect();
+  const chatH = els.chatScroll.clientHeight;
+  const longMessage =
+    inputScrolled || target.height > chatH * 0.55 || target.height > inputTextHeight * 2;
+
+  if (longMessage) {
+    bubble.classList.add('msg-enter-long');
+    setTimeout(() => bubble.classList.remove('msg-enter-long'), 300);
+    return;
+  }
+
+  const cloneWrap = document.createElement('div');
+  cloneWrap.className = 'msg user send-fly-clone';
+  cloneWrap.setAttribute('aria-hidden', 'true');
+  const cloneBubble = document.createElement('div');
+  cloneBubble.className = 'msg-bubble';
+  cloneBubble.textContent = displayText;
+  cloneWrap.appendChild(cloneBubble);
+  cloneWrap.style.left = `${target.left}px`;
+  cloneWrap.style.top = `${target.top}px`;
+  cloneWrap.style.width = `${target.width}px`;
+  document.body.appendChild(cloneWrap);
+
+  animatingMessageIds.add(msgId);
+  bubble.classList.add('msg-bubble-anim-hidden');
+  activeSendAnim = { id: msgId, convId, clone: cloneWrap };
+
+  // 起点对齐输入文字区，水平位移限幅，避免小气泡横穿聊天区
+  const startX = Math.max(startRect.left, target.left - 120);
+  const dx = startX - target.left;
+  const dy = startRect.top - target.top;
+  const anim = cloneWrap.animate(
+    [
+      { transform: `translate(${dx}px, ${dy}px) scale(0.985)`, opacity: 0.92 },
+      { transform: 'translate(0, 0) scale(1)', opacity: 1 }
+    ],
+    { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
+  );
+  anim.onfinish = () => finishSendAnim();
+  setTimeout(() => {
+    if (activeSendAnim?.id === msgId) finishSendAnim();
+  }, 360);
+}
+
 // 右侧工具栏：列出当前会话全部工具调用，可隐藏/保持展开（状态持久化）
 function renderToolPanel(conv) {
   els.toolPanel.classList.toggle('hidden', !state.toolPanelOpen);
@@ -765,10 +1335,28 @@ function renderToolPanel(conv) {
     list.appendChild(empty);
     return;
   }
+  let locateEl = null;
   items.forEach(({ m, tc, tcIdx }) => {
+    const isFileMod = FILE_MOD_TOOLS.has(tc.call.tool);
+    // 待确认/已执行的 write/delete 若无快照，后台预读后重渲染（只读预览）
+    if (isFileMod && tc.diffBeforeState === undefined && !diffLoadingSet.has(tc) &&
+        (tc.status === 'pending')) {
+      prepareDiffSnapshot(tc).then(() => {
+        renderToolPanel(getActiveConv());
+      }).catch(() => {});
+    }
+    if (isFileMod && tc.call.tool === 'edit_file' && tc.diffBeforeState === undefined) {
+      prepareDiffSnapshot(tc);
+    }
+
     const card = document.createElement('details');
     card.className = 'tool-card';
-    if (tc.status === 'pending' || tc.status === 'error') card.open = true;
+    const isLocate = locateToolRef && locateToolRef.tc === tc && Date.now() < locateToolRef.until;
+    if (tc.status === 'pending' || tc.status === 'error' || isLocate) card.open = true;
+    if (isLocate) {
+      card.classList.add('tool-card-locate');
+      locateEl = card;
+    }
     const header = document.createElement('summary');
     header.className = 'tool-card-header';
     header.textContent = `🛠️ ${tc.call.tool} `;
@@ -792,10 +1380,51 @@ function renderToolPanel(conv) {
       tc.status === 'done' ? '✅ 已执行' : tc.status === 'rejected' ? '⛔ 已拒绝' : tc.status === 'error' ? '❌ 失败' : '⏳ 待确认';
     header.appendChild(badge);
     card.appendChild(header);
-    const body = document.createElement('div');
-    body.className = 'tool-card-body';
-    body.textContent = tc.result || JSON.stringify(tc.call, null, 2);
-    card.appendChild(body);
+
+    if (isFileMod) {
+      // 改动 / 结果 / 参数 三页签
+      let tab = toolCardTab.get(tc);
+      if (!tab) tab = tc.status === 'error' ? 'result' : 'diff';
+      const tabs = document.createElement('div');
+      tabs.className = 'tool-tabs';
+      const panes = {};
+      [['diff', '改动'], ['result', '结果'], ['params', '参数']].forEach(([key, label]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'tool-tab' + (tab === key ? ' active' : '');
+        b.textContent = label;
+        b.addEventListener('click', (e) => {
+          e.preventDefault();
+          toolCardTab.set(tc, key);
+          tabs.querySelectorAll('.tool-tab').forEach((x) => x.classList.toggle('active', x === b));
+          Object.entries(panes).forEach(([k, el]) => el.classList.toggle('hidden', k !== key));
+        });
+        tabs.appendChild(b);
+      });
+      card.appendChild(tabs);
+
+      panes.diff = buildDiffView(tc);
+      panes.diff.classList.toggle('hidden', tab !== 'diff');
+      card.appendChild(panes.diff);
+
+      panes.result = document.createElement('div');
+      panes.result.className = 'tool-card-body';
+      panes.result.textContent = tc.result || '（尚无结果）';
+      panes.result.classList.toggle('hidden', tab !== 'result');
+      card.appendChild(panes.result);
+
+      panes.params = document.createElement('div');
+      panes.params.className = 'tool-card-body';
+      panes.params.textContent = JSON.stringify(tc.call, null, 2);
+      panes.params.classList.toggle('hidden', tab !== 'params');
+      card.appendChild(panes.params);
+    } else {
+      const body = document.createElement('div');
+      body.className = 'tool-card-body';
+      body.textContent = tc.result || JSON.stringify(tc.call, null, 2);
+      card.appendChild(body);
+    }
+
     if (tc.status === 'pending' && tc.confirmReason) {
       const warn = document.createElement('div');
       warn.className = 'tool-card-body';
@@ -804,13 +1433,14 @@ function renderToolPanel(conv) {
     }
     if (tc.status === 'pending') {
       const tcActions = document.createElement('div');
-      tcActions.className = 'tool-card-actions';
+      tcActions.className = 'tool-card-actions tool-card-actions-pending';
       const approveBtn = document.createElement('button');
-      approveBtn.className = 'btn-approve';
-      setBtnContent(approveBtn, 'check', '允许执行');
+      const isDelete = tc.call.tool === 'delete_file';
+      approveBtn.className = isDelete ? 'btn-reject btn-danger-solid' : 'btn-primary btn-sm';
+      setBtnContent(approveBtn, 'check', isDelete ? '删除文件' : '允许执行');
       approveBtn.addEventListener('click', () => handleToolDecision(conv, m, tcIdx, true));
       const rejectBtn = document.createElement('button');
-      rejectBtn.className = 'btn-reject';
+      rejectBtn.className = 'btn-secondary btn-sm';
       setBtnContent(rejectBtn, 'x', '拒绝');
       rejectBtn.addEventListener('click', () => handleToolDecision(conv, m, tcIdx, false));
       tcActions.append(approveBtn, rejectBtn);
@@ -818,7 +1448,11 @@ function renderToolPanel(conv) {
     }
     list.appendChild(card);
   });
-  list.scrollTop = list.scrollHeight;
+  if (locateEl) {
+    requestAnimationFrame(() => locateEl.scrollIntoView({ block: 'center' }));
+  } else {
+    list.scrollTop = list.scrollHeight;
+  }
 }
 
 function renderMessages() {
@@ -857,7 +1491,16 @@ function renderMessages() {
     if (!state.showHiddenContext && latestUserIdx > 0 && index < latestUserIdx) return;
     const wrap = document.createElement('div');
     wrap.className = `msg ${m.role}`;
+    wrap.dataset.msgId = ensureMsgId(m);
     if (m.role === 'assistant' && m.streaming) wrap.dataset.streaming = '1';
+    if (m.role === 'assistant') {
+      if (m.streaming && !enteredAssistantIds.has(m.id)) {
+        enteredAssistantIds.add(m.id);
+        if (!prefersReducedMotion()) wrap.classList.add('msg-enter');
+      } else if (!m.streaming) {
+        enteredAssistantIds.add(m.id);
+      }
+    }
 
     if (m.role === 'assistant') {
       const meta = document.createElement('div');
@@ -886,6 +1529,7 @@ function renderMessages() {
 
     const bubble = document.createElement('div');
     bubble.className = 'msg-bubble';
+    if (animatingMessageIds.has(m.id)) bubble.classList.add('msg-bubble-anim-hidden');
     wrap.appendChild(bubble);
 
     if (m.error) {
@@ -931,13 +1575,19 @@ function renderMessages() {
       line.addEventListener('click', () => setToolPanelOpen(true));
       wrap.appendChild(line);
 
-      // 本次每个文件增删行数（edit 按 target/replacement 行数算，write 按写入行数算）
+      // 本轮每文件累计增删（各次操作累计，非净变化）；拒绝/失败不计，待确认单独标识
       const diffByFile = {};
       const countLines = (t) => (t ? String(t).split('\n').length : 0);
       m.toolCalls.forEach((tc) => {
-        if (tc.status !== 'done' || !tc.call.path) return;
-        const d = (diffByFile[tc.call.path] ||= { add: 0, del: 0 });
-        if (tc.call.tool === 'edit_file') {
+        if (!FILE_MOD_TOOLS.has(tc.call.tool) || !tc.call.path) return;
+        const d = (diffByFile[tc.call.path] ||= { add: 0, del: 0, times: 0, pending: 0 });
+        if (tc.status === 'pending') { d.pending += 1; return; }
+        if (tc.status !== 'done') return;
+        d.times += 1;
+        if (tc.diffAdd != null || tc.diffDel != null) {
+          d.add += tc.diffAdd || 0;
+          d.del += tc.diffDel || 0;
+        } else if (tc.call.tool === 'edit_file') {
           d.del += countLines(tc.call.target);
           d.add += countLines(tc.call.replacement);
         } else if (tc.call.tool === 'write_file') {
@@ -946,20 +1596,39 @@ function renderMessages() {
           d.del += 1;
         }
       });
-      const diffEntries = Object.entries(diffByFile).filter(([, d]) => d.add || d.del);
+      const diffEntries = Object.entries(diffByFile).filter(([, d]) => d.times > 0 || d.pending > 0);
       if (diffEntries.length > 0) {
         const diffLine = document.createElement('div');
         diffLine.className = 'diff-stat-line';
+        diffLine.title = '本轮累计增删行数（各次操作累计，非最终净变化），点击查看改动';
+        const prefix = document.createElement('span');
+        prefix.className = 'diff-stat-prefix';
+        prefix.textContent = '本轮累计 ';
+        diffLine.appendChild(prefix);
         diffEntries.forEach(([path, d], i) => {
           if (i > 0) diffLine.appendChild(document.createTextNode(' · '));
-          diffLine.appendChild(document.createTextNode(`${path} `));
-          const add = document.createElement('span');
-          add.className = 'diff-add';
-          add.textContent = `+${d.add}`;
-          const del = document.createElement('span');
-          del.className = 'diff-del';
-          del.textContent = ` −${d.del}`;
-          diffLine.append(add, del);
+          const fileBtn = document.createElement('button');
+          fileBtn.type = 'button';
+          fileBtn.className = 'diff-stat-file';
+          fileBtn.title = `查看 ${path} 的改动（本轮累计增删）`;
+          fileBtn.textContent = path + (d.times > 1 ? `（${d.times} 次修改）` : '');
+          fileBtn.addEventListener('click', () => locateFileCard(path));
+          diffLine.appendChild(fileBtn);
+          if (d.times > 0) {
+            const add = document.createElement('span');
+            add.className = 'diff-add';
+            add.textContent = `+${d.add}`;
+            const del = document.createElement('span');
+            del.className = 'diff-del';
+            del.textContent = ` −${d.del}`;
+            diffLine.append(add, del);
+          }
+          if (d.pending > 0) {
+            const pend = document.createElement('span');
+            pend.className = 'diff-pending';
+            pend.textContent = ` ⏳ ${d.pending} 待确认`;
+            diffLine.appendChild(pend);
+          }
         });
         wrap.appendChild(diffLine);
       }
@@ -1034,8 +1703,9 @@ function renderMessages() {
     els.messagesContainer.appendChild(wrap);
   });
 
+  if (activeSendAnim && activeSendAnim.convId !== conv.id) finishSendAnim();
   renderToolPanel(conv);
-  els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+  scrollChatToBottom();
 }
 
 function isToolFeedbackMsg(m) {
@@ -1351,15 +2021,41 @@ async function handleSend(overridePrompt = null, overrideProvider = null) {
 
   conv.agentRound = 0;
 
+  // 手动发送：记录输入文字区位置，恢复跟随底部（发送即回到底部意图）
+  let sendAnimCtx = null;
   if (overridePrompt === null) {
+    const ta = els.promptInput;
+    const rect = ta.getBoundingClientRect();
+    sendAnimCtx = {
+      startRect: { left: rect.left + 4, top: rect.top + 3 },
+      inputTextHeight: Math.min(ta.scrollHeight, ta.clientHeight) || rect.height,
+      inputScrolled: ta.scrollHeight > ta.clientHeight + 2
+    };
+    setFollowBottom(true);
     els.promptInput.value = '';
     els.promptInput.style.height = 'auto';
   }
 
-  conv.messages.push({ role: 'user', content: displayText });
+  const userMsg = { role: 'user', content: displayText };
+  ensureMsgId(userMsg);
+  conv.messages.push(userMsg);
   conv.updatedAt = Date.now();
 
-  await executeAssistantTurn(conv, text, overrideProvider || els.modelSelect.value, pendingFiles);
+  if (sendAnimCtx) {
+    renderMessages();
+    scrollChatToBottom(true); // 立即滚到底，不用 smooth，与 FLIP 协调
+    // executeAssistantTurn 同步段会先插入助手占位并渲染，之后再量真气泡位置
+    const turnPromise = executeAssistantTurn(conv, text, overrideProvider || els.modelSelect.value, pendingFiles);
+    startSendAnimation({
+      msgId: userMsg.id,
+      convId: conv.id,
+      displayText,
+      ...sendAnimCtx
+    });
+    await turnPromise;
+  } else {
+    await executeAssistantTurn(conv, text, overrideProvider || els.modelSelect.value, pendingFiles);
+  }
 }
 
 async function retryWithProvider(assistantMsgIndex, providerId) {
@@ -1403,6 +2099,7 @@ async function executeAssistantTurn(conv, userText, selectedMode, attachedFiles 
   }
 
   const assistantMsg = {
+    id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     role: 'assistant',
     content: '',
     providerId,
@@ -1775,6 +2472,9 @@ async function processAutoTools(conv, assistantMsg) {
       (isReadOnly && !webReason) ||
       (isWrite && !isProtected && !taintedBlock && state.settings.bridge.autoApproveWrites);
 
+    if (FILE_MOD_TOOLS.has(tc.call.tool)) {
+      await prepareDiffSnapshot(tc);
+    }
     if (canAutoRun) {
       try {
         const res = await executeAnyTool(tc.call);
@@ -1836,6 +2536,7 @@ async function handleToolDecision(conv, assistantMsg, tcIdx, approved) {
       tc.modelResult = tc.result;
     } else {
       try {
+        await prepareDiffSnapshot(tc);
         // 用户在卡片上点了允许：带 confirmed，host 才放行受保护路径（LOG.md 仍一律拒绝）
         const res = await executeAnyTool(tc.call, { confirmed: true });
         markToolEffects(conv, tc.call, res);
@@ -1958,6 +2659,7 @@ async function saveSettings() {
 }
 
 function bindEvents() {
+  setupBackToLatest();
   chrome.runtime.onMessage.addListener((msg) => {
     handleHubStream(msg);
   });
@@ -1967,6 +2669,8 @@ function bindEvents() {
   });
 
   els.newChatBtn.addEventListener('click', async () => {
+    finishSendAnim();
+    setFollowBottom(true);
     createNewConversation();
     await saveStorage();
     renderHistory();
