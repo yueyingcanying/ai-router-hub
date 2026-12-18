@@ -21,7 +21,14 @@
 
 Plan 模式只允许只读工具，先出计划、批准后再执行。
 
-联网工具在扩展内直接发请求（继承 Chrome 代理设置）：顶栏「联网」开关开启时所有模型可用，Agent/Plan 模式下 API 模型默认可用、网页端模型用站点自带搜索。搜索源顺序可在设置里切换自动 / 代理优先 / 直连优先，填 Tavily Key 时优先走 Tavily。安全边界：请求不带 cookie、只抓 https 公网地址、网页内容按不可信数据处理；会话摄入网页内容后，所有写/删/命令一律人工确认。
+联网工具在扩展内直接发请求（继承 Chrome 代理设置）：输入区「联网」开关开启时所有模型可用，Agent/Plan 模式下 API 模型默认可用、网页端模型用站点自带搜索。搜索源顺序可在设置里切换自动 / 代理优先 / 直连优先，填 Tavily Key 时优先走 Tavily。安全边界：请求不带 cookie、只抓 https 公网地址、网页内容按不可信数据处理；会话摄入网页内容后，所有写/删/命令一律人工确认。
+
+## 界面
+
+- 输入区即控制台：模型、回答风格、工作区选择收在输入框上方的可收起选项区，Agent / Plan / 联网开关在输入框旁，顶栏只留侧栏与工具栏入口。
+- 外观主题：跟随系统 / 浅色 / 深色，设置里切换。
+- 小窗与全屏：可把当前对话移到独立小窗（隐藏地址栏与标签栏）或全屏；小窗状态下网页端模型仍在普通窗口打开标签页，不挤进小窗。
+- 输入高亮：输入框镜像层实时高亮文件名引用与 shell 命令（命令词表含多词子命令，覆盖 PowerShell / CMD 语法，未知命令保持原样）。
 
 ## Token 与缓存
 
@@ -58,6 +65,10 @@ adapters/                     各网页端 DOM 适配器（common 为共享逻�
 api-client.js                 OpenAI 兼容 API 流式调用 + usage 解析
 bridge-client.js              工具解析（容错弯引号）、参数白名单、桥接调用
 web-tools.js                  联网搜索 / 网页抓取（搜索源切换、SSRF 防护、熔断缓存）
+file-references.js            输入框文件名引用识别与装饰
+shell-highlight.js            输入框 shell 命令高亮（PowerShell / CMD）
+shell-commands.js             shell 命令词表（仅显示用，不授权执行）
+tests/                        node --test 单元测试
 router.js                     Auto 路由分类与优先级
 personas.js                   人设预设
 bridge/                       Native Host / HTTP Bridge（Python）
@@ -70,6 +81,8 @@ bridge/                       Native Host / HTTP Bridge（Python）
 - `run_command` 经 shell 执行，确认卡片是主要防线，批准前请看清命令。
 
 ## 版本
+
+v1.3.0（2026-12-18）：输入区重设计（模型/风格/工作区移入输入框选项区、开关下沉）、外观主题（跟随系统/浅色/深色）、小窗与全屏模式、输入框文件名引用与 shell 命令高亮（附单元测试）。
 
 v1.2.8（2026-12-15）：联网工具 web_search / fetch_url（搜索源自动/代理/直连三档、Tavily 可选、会话污点标记、Markdown 表格渲染）。
 
