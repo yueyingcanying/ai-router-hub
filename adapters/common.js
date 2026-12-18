@@ -16,7 +16,12 @@
     return null;
   }
 
-  function queryAllLast(selectors) {
+  function queryAllLast(config) {
+    if (config.responseNodes) {
+      const list = config.responseNodes();
+      return { list, last: list[list.length - 1] || null, selectorIndex: 0 };
+    }
+    const selectors = config.responseSelectors;
     for (let i = 0; i < selectors.length; i++) {
       const sel = selectors[i];
       try {
@@ -31,12 +36,86 @@
     return { list: [], last: null, selectorIndex: -1 };
   }
 
+  // 只传递文本和 Markdown 结构，不把第三方页面的 HTML 注入扩展。
+  function replyMarkdown(root) {
+    const block = s => s ? '\n' + s + '\n' : '';
+    const skip = el => el.matches('form,nav,aside,textarea,script,style,button,svg,[role="dialog"],[hidden],.sr-only,[aria-hidden="true"]') ||
+      !el.checkVisibility({ visibilityProperty: true }) && getComputedStyle(el).display !== 'contents';
+    const children = el => Array.from(el.childNodes, visit).join('');
+
+    // 部分网页用带图标的平铺行绘制目录，层级只体现在图标的横坐标上。
+    function fileTree(el) {
+      if (el.childElementCount < 2 || !el.firstElementChild.querySelector('svg')) return '';
+      const rows = [];
+      const offsets = [];
+      for (const row of el.children) {
+        if (skip(row)) continue;
+        const icon = row.querySelector('svg');
+        if (!icon || !row.innerText) return '';
+        const label = row.innerText.trim();
+        if (!label || /[\r\n<>]/.test(label)) return '';
+        if (!rows.length && !/^(?:[A-Za-z]:[\\/]|\/)|[\\/]$/.test(label)) return '';
+        const x = icon.getBoundingClientRect().left;
+        while (offsets.length && x < offsets.at(-1) - 6) offsets.pop();
+        if (!offsets.length || x > offsets.at(-1) + 6) offsets.push(x);
+        rows.push('  '.repeat(offsets.length - 1) + '- ' + label);
+      }
+      return rows.some(row => row.startsWith('  ')) ? block(rows.join('\n')) : '';
+    }
+
+    function table(el) {
+      const rows = Array.from(el.rows).filter(row => !skip(row)).map(row =>
+        Array.from(row.cells).filter(cell => !skip(cell)).map(cell =>
+          children(cell).trim().replace(/\n+/g, ' ').replaceAll('|', '\\|')));
+      if (!rows.length) return '';
+      const width = Math.max(...rows.map(row => row.length));
+      rows.splice(1, 0, Array(width).fill('---'));
+      return block(rows.map(row => '| ' + row.join(' | ') + ' |').join('\n'));
+    }
+
+    function list(el) {
+      const items = Array.from(el.children).filter(item => item.matches('li,[role="treeitem"]') && !skip(item));
+      if (!items.length) return block(children(el).trim());
+      return block(items.map((item, i) => {
+        const marker = el.tagName === 'OL' ? (el.start + i) + '. ' : '- ';
+        return marker + children(item).trim().replace(/\n(?:[ \t]*\n)*/g, '\n  ');
+      }).join('\n'));
+    }
+
+    function visit(el) {
+      if (el.nodeType === 3) {
+        const text = el.nodeValue;
+        return text.includes('\n') && !text.trim() && !el.parentElement.closest('pre') ? '' : text;
+      }
+      if (el.nodeType !== 1 || skip(el)) return '';
+      const tag = el.tagName;
+      if (tag === 'BR') return '\n';
+      if (tag === 'DIV') {
+        const tree = fileTree(el);
+        if (tree) return tree;
+      }
+      if (tag === 'TABLE') return table(el);
+      if (el.matches('ol,ul,[role="tree"],[role="group"]')) return list(el);
+      if (tag === 'PRE') {
+        const code = el.querySelector('code') || el;
+        const lang = /language-(\w+)/.exec(code.className)?.[1] || '';
+        const source = code === el && el.querySelector('button') ? children(el) : code.innerText;
+        return block('\x60\x60\x60' + lang + '\n' + source.trimEnd() + '\n\x60\x60\x60');
+      }
+      const value = children(el);
+      if (/^H[1-6]$/.test(tag)) return block('#'.repeat(Number(tag[1])) + ' ' + value.trim());
+      if (tag === 'STRONG' || tag === 'B') return '**' + value + '**';
+      if (tag === 'CODE') return '\x60' + value + '\x60';
+      if (/^(P|DIV|SECTION|ARTICLE|BLOCKQUOTE|LI|HEADER)$/.test(tag)) return block(value.trim());
+      return value;
+    }
+    return visit(root).trim();
+  }
+
   function getCleanMainText() {
     const root = document.querySelector('main') || document.body;
     if (!root) return '';
-    const clone = root.cloneNode(true);
-    clone.querySelectorAll('form, header, nav, aside, textarea, script, style, button, [role="dialog"]').forEach((n) => n.remove());
-    return (clone.innerText || '').trim();
+    return replyMarkdown(root);
   }
 
   function normalizeForEcho(text) {
@@ -387,14 +466,14 @@
         stopActiveWatch();
         sendResponse({ ok: true });
 
-        const r = queryAllLast(config.responseSelectors);
+        const r = queryAllLast(config);
         const prevCount = r.list.length;
         const prevSelectorIndex = r.selectorIndex;
-        const prevLastText = r.last ? r.last.innerText.trim() : '';
+        const prevLastText = r.last ? replyMarkdown(r.last) : '';
         const prevExtracted = typeof config.extractLastResponse === 'function'
           ? (config.extractLastResponse(msg.prompt?.trim() || '') || '').trim()
           : '';
-        const prevMainText = getCleanMainText();
+        const prevMainText = config.allowMainDiff === false ? '' : getCleanMainText();
 
         const hasFiles = Array.isArray(msg.files) && msg.files.length > 0;
         let promptToInsert = msg.prompt || '';
@@ -482,7 +561,7 @@
     if (typeof config.extractLastResponse === 'function') {
       try {
         const extracted = (config.extractLastResponse(promptTrimmed) || '').trim();
-        const nodeCount = queryAllLast(config.responseSelectors).list.length;
+        const nodeCount = queryAllLast(config).list.length;
         if (extracted && (extracted !== prevExtracted || nodeCount > prevCount) && !isPromptEcho(extracted, promptTrimmed)) {
           return { text: extracted, useMainDiff };
         }
@@ -492,9 +571,9 @@
     }
 
     if (!useMainDiff) {
-      const r = queryAllLast(config.responseSelectors);
+      const r = queryAllLast(config);
       if (r.last) {
-        const selText = r.last.innerText.trim();
+        const selText = replyMarkdown(r.last);
         const isNewNode = r.selectorIndex !== prevSelectorIndex || r.list.length > prevCount;
         const isEcho = isPromptEcho(selText, promptTrimmed);
         if (!isEcho && (isNewNode ? selText.length > 0 : selText !== prevLastText && selText.length > 0)) {
@@ -519,7 +598,7 @@
     let hasSeenNewOutput = false;
     let useMainDiff = false;
 
-    const tick = () => {
+    const poll = () => {
       if (!activeWatch || activeWatch.requestId !== requestId) {
         return;
       }
@@ -545,7 +624,7 @@
       currentText = read.text;
       if (read.useMainDiff) useMainDiff = true;
 
-      if (!currentText && !useMainDiff && Date.now() - startedAt > 5000) {
+      if (config.allowMainDiff !== false && !currentText && !useMainDiff && Date.now() - startedAt > 5000) {
         const diffText = extractAddedReply(prevMainText, getCleanMainText(), promptTrimmed);
         if (diffText) {
           useMainDiff = true;
@@ -580,6 +659,15 @@
       }
     };
 
+    const tick = () => {
+      try {
+        poll();
+      } catch (err) {
+        if (activeWatch?.requestId !== requestId) return;
+        stopActiveWatch();
+        emitError(requestId, config.name + ' 读取回复失败：' + err.message, true);
+      }
+    };
     const timer = setInterval(tick, 400);
     let observer = null;
     try {
@@ -603,5 +691,5 @@
     activeWatch = { timer, observer, requestId };
   }
 
-  window.__AI_ROUTER_COMMON__ = { registerAdapter, isAlive: () => Boolean(chrome.runtime?.id) };
+  window.__AI_ROUTER_COMMON__ = { registerAdapter, replyMarkdown, isAlive: () => Boolean(chrome.runtime?.id) };
 })();

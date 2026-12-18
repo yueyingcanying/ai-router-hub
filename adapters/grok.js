@@ -39,7 +39,7 @@ window.__AI_ROUTER_COMMON__?.registerAdapter({
 
     const pickText = (el) => {
       const md = el.querySelector('.markdown, .prose, [class*="markdown"], [class*="response"]');
-      return ((md || el).innerText || '').trim();
+      return window.__AI_ROUTER_COMMON__.replyMarkdown(md || el);
     };
 
     for (let i = bubbles.length - 1; i >= 0; i--) {
@@ -56,7 +56,7 @@ window.__AI_ROUTER_COMMON__?.registerAdapter({
     if (candidates.length === 0) return '';
     const lastEl = candidates[candidates.length - 1];
     const bubble = lastEl.closest('[class*="message"], [class*="response"], [class*="prose"]') || lastEl;
-    const txt = (bubble.innerText || '').trim();
+    const txt = window.__AI_ROUTER_COMMON__.replyMarkdown(bubble);
     if (promptTrimmed && txt === promptTrimmed) return '';
     return txt;
   }

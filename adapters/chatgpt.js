@@ -12,27 +12,18 @@ window.__AI_ROUTER_COMMON__?.registerAdapter({
     'button[aria-label*="Send"]',
     'button[aria-label*="发送"]'
   ],
-  responseSelectors: [
-    '[data-message-author-role="assistant"] .markdown',
-    '[data-message-author-role="assistant"]'
-  ],
+  // 新版用无障碍标题区分发言人，正文和进度卡片都在相邻容器内。
+  responseNodes() {
+    const headings = Array.from(document.querySelectorAll('main h4.sr-only'));
+    const replies = headings.filter(h => /^ChatGPT\s*(?:说|說|said|says)\s*[:：]?$/i.test(h.innerText.trim()));
+    if (replies.length) return replies.map(h => h.nextElementSibling).filter(Boolean);
+    return document.querySelectorAll('[data-message-author-role="assistant"]');
+  },
+  allowMainDiff: false,
   generatingSelectors: [
     'button[data-testid="stop-button"]',
     'button[data-testid="composer-stop-button"]',
     'button[aria-label*="Stop"]',
     'button[aria-label*="停止"]'
-  ],
-  extractLastResponse(promptTrimmed) {
-    // 只认 assistant 角色节点，避免把用户消息（含共享简报回声）当成回复抓走
-    const nodes = document.querySelectorAll('[data-message-author-role="assistant"]');
-    if (!nodes.length) return '';
-    const last = nodes[nodes.length - 1];
-    const md = last.querySelector('.markdown') || last;
-    const txt = (md.innerText || '').trim();
-    if (!txt || txt === promptTrimmed) return '';
-    const bAt = txt.indexOf('[共享工作区简报'); const mAt = txt.indexOf('[Hub会话记忆');
-    if (bAt !== -1 && bAt < 80 && txt.slice(bAt, bAt + 200).includes('工作区路径')) return '';
-    if (mAt !== -1 && mAt < 80 && txt.length > 200) return '';
-    return txt;
-  }
+  ]
 });

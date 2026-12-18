@@ -1,5 +1,7 @@
-import { fileReference, decorateFileNames } from './file-references.js';
+import { fileReference } from './file-references.js';
 import { shellHtml } from './shell-highlight.js';
+import { escapeHtml, renderMarkdownLite } from './markdown.js';
+import { cleanWebReply, webDisclaimer } from './web-reply.js';
 import {
   DEFAULT_ROUTE_RULES,
   PROVIDER_LABELS,
@@ -27,7 +29,7 @@ import {
 } from './web-tools.js';
 import { buildCombinedSystemPrompt } from './personas.js';
 
-const MAX_TOOL_ROUNDS = 8;
+const MAX_TOOL_ROUNDS = 20;
 const TOOL_RESULT_MODEL_CAP = 20000;
 const TOOL_RESULT_STORE_CAP = 20000;
 const WEB_FEEDBACK_CAP = 8000;
@@ -94,6 +96,7 @@ const els = {
   initTabsBtn: document.getElementById('initTabsBtn'),
   openSettingsBtn: document.getElementById('openSettingsBtn'),
   modelSelect: document.getElementById('modelSelect'),
+  webDisclaimer: document.getElementById('webDisclaimer'),
   personaSelect: document.getElementById('personaSelect'),
   routeHint: document.getElementById('routeHint'),
   statusPills: document.getElementById('statusPills'),
@@ -577,148 +580,10 @@ function extractThinkBlock(rawContent, existingReasoning) {
   return { cleanContent: cleanContent.trim(), thinking };
 }
 
-function escapeHtml(str) {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function renderInlineLite(text) {
-  // Format prose separately so code, terminal snippets and generated markup stay intact.
-  const inline = value => value.split(/(\x60[^\x60\n]+\x60)/g).map((part, index) => {
-    if (index % 2 === 0) return decorateFileNames(part);
-    const code = part.slice(1, -1);
-    return fileReference(code) || '<code>' + escapeHtml(code) + '</code>';
-  }).join('');
-  return text.split(/(\*\*[^*\n]+\*\*)/g).map((part, index) =>
-    index % 2 ? '<strong>' + inline(part.slice(2, -2)) + '</strong>' : inline(part)
-  ).join('');
-}
-
-// 把一行表格拆成单元格：\| 是转义的竖线、行内代码里的 | 不算分隔符
-function splitTableRow(line) {
-  let s = line.trim();
-  if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
-  const cells = [];
-  let cur = '';
-  let inCode = false;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (ch === '\\' && s[i + 1] === '|') {
-      cur += '|';
-      i++;
-    } else if (ch === '`') {
-      inCode = !inCode;
-      cur += ch;
-    } else if (ch === '|' && !inCode) {
-      cells.push(cur.trim());
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  cells.push(cur.trim());
-  return cells;
-}
-
-// 分隔行（如 |---|:---:|---:|）返回每列对齐方式，不是分隔行返回 null
-function parseTableSeparator(line) {
-  if (!line || !line.includes('-')) return null;
-  const cells = splitTableRow(line);
-  if (!cells.length || !cells.every((c) => /^:?-+:?$/.test(c))) return null;
-  return cells.map((c) => {
-    const left = c.startsWith(':');
-    const right = c.endsWith(':');
-    if (left && right) return 'center';
-    if (right) return 'right';
-    return 'left';
-  });
-}
-
-function renderTableHtml(headerCells, aligns, bodyRows) {
-  const cellHtml = (tag, cell, align) =>
-    `<${tag}${align && align !== 'left' ? ` style="text-align:${align}"` : ''}>${renderInlineLite(cell)}</${tag}>`;
-  const head = headerCells.map((c, i) => cellHtml('th', c, aligns[i])).join('');
-  const body = bodyRows
-    .map((row) => {
-      const cells = headerCells.map((_, i) => row[i] ?? '');
-      return `<tr>${cells.map((c, i) => cellHtml('td', c, aligns[i])).join('')}</tr>`;
-    })
-    .join('');
-  return `<table><thead><tr>${head}</tr></thead>${body ? `<tbody>${body}</tbody>` : ''}</table>`;
-}
-
-function renderMarkdownLite(text) {
-  if (!text) return '';
-  const blocks = [];
-  const placeholderText = text.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
-    const idx = blocks.length;
-    const format = /^(sh|bash|zsh|fish|shell|shellscript|console|terminal|powershell|pwsh|ps1|cmd|bat|batch)$/i.test(lang)
-      ? source => shellHtml(source, lang) : escapeHtml;
-    blocks.push(`<pre><code>${format(code.trimEnd())}</code></pre>`);
-    return `@@CODE_BLOCK_${idx}@@`;
-  });
-
-  const lines = placeholderText.split('\n');
-  const parts = [];
-  let textBuf = [];
-  const flushText = () => {
-    while (textBuf.length && !textBuf[0].trim()) textBuf.shift();
-    while (textBuf.length && !textBuf[textBuf.length - 1].trim()) textBuf.pop();
-    if (!textBuf.length) return;
-    parts.push(renderInlineLite(textBuf.join('\n')).replace(/\n/g, '<br>'));
-    textBuf = [];
-  };
-
-  for (let i = 0; i < lines.length; i++) {
-    const heading = /^(#{1,6})\s+(.+)$/.exec(lines[i]);
-    if (heading) {
-      flushText();
-      const level = heading[1].length;
-      parts.push(`<h${level}>${renderInlineLite(heading[2])}</h${level}>`);
-      continue;
-    }
-    if (/^[-*+]\s+\S/.test(lines[i])) {
-      flushText();
-      parts.push('<ul>');
-      do {
-        parts.push('<li>' + renderInlineLite(lines[i].slice(2).trim()) + '</li>');
-        i++;
-      } while (i < lines.length && /^[-*+]\s+\S/.test(lines[i]));
-      i--;
-      parts.push('</ul>');
-      continue;
-    }
-    const aligns = i + 1 < lines.length ? parseTableSeparator(lines[i + 1]) : null;
-    const headerCells = aligns && lines[i].includes('|') ? splitTableRow(lines[i]) : null;
-    if (aligns && headerCells && headerCells.length === aligns.length && headerCells.length >= 2) {
-      flushText();
-      const bodyRows = [];
-      let j = i + 2;
-      while (j < lines.length && lines[j].trim() && lines[j].includes('|')) {
-        bodyRows.push(splitTableRow(lines[j]));
-        j++;
-      }
-      parts.push(renderTableHtml(headerCells, aligns, bodyRows));
-      i = j - 1;
-    } else {
-      textBuf.push(lines[i]);
-    }
-  }
-  flushText();
-
-  let html = parts.join('');
-  blocks.forEach((blockHtml, idx) => {
-    html = html.replace(`@@CODE_BLOCK_${idx}@@`, () => blockHtml);
-  });
-  return html;
-}
-
 // Only hide recognized calls when the UI already has their structured cards.
 function assistantText(m) {
-  const text = extractThinkBlock(m.content || '', m.reasoning || '');
+  // 旧记录也可能含有网页页眉和页脚，显示和复制时一并清理。
+  const text = extractThinkBlock(cleanWebReply(m.providerId, m.content || ''), m.reasoning || '');
   if (m.toolCalls?.length) {
     text.cleanContent = text.cleanContent
       .replace(/<tool_call>[\s\S]*?<\/tool_call>|<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\b[^>]*>[\s\S]*?<\s*\/\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>/gi,
@@ -1763,9 +1628,16 @@ function renderWorkProgress(row, group) {
   row.querySelector('.msg-meta').after(bar);
 }
 
+function updateWebDisclaimer(conv) {
+  const notice = webDisclaimer(els.modelSelect.value, conv?.messages);
+  els.webDisclaimer.textContent = notice;
+  els.webDisclaimer.hidden = !notice;
+}
+
 function renderMessages() {
   progressClocks.clear();
   const conv = getActiveConv();
+  updateWebDisclaimer(conv);
   if (!conv || conv.messages.length === 0) {
     els.welcomeView.classList.remove('hidden');
     els.messagesContainer.innerHTML = '';
@@ -2751,7 +2623,7 @@ async function executeAssistantTurn(conv, userText, selectedMode, attachedFiles 
         };
         state.pendingWebRequests.set(requestId, {
           onChunk: (text, done, meta = {}) => {
-            assistantMsg.content = text;
+            assistantMsg.content = cleanWebReply(providerId, text || '');
             if (done) {
               assistantMsg.streaming = false;
               const threadUrl = normalizeThreadUrl(meta.threadUrl);
@@ -2760,7 +2632,7 @@ async function executeAssistantTurn(conv, userText, selectedMode, attachedFiles 
                 assistantMsg.partial = true;
                 assistantMsg.routeReason = `${assistantMsg.routeReason || ''} · 等待超时，回复可能不完整，未解析工具调用`;
               }
-              if (!(text || '').trim()) {
+              if (!assistantMsg.content.trim()) {
                 finish(reject, Object.assign(new Error('网页端未抓到回复，请打开该标签页确认是否已发出'), { needsUserAction: true }));
                 return;
               }
@@ -3373,6 +3245,7 @@ function bindEvents() {
   });
 
   els.modelSelect.addEventListener('change', () => {
+    updateWebDisclaimer(getActiveConv());
     const val = els.modelSelect.value;
     els.routeHint.textContent =
       val === 'auto'

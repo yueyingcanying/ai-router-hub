@@ -65,6 +65,8 @@ adapters/                     各网页端 DOM 适配器（common 为共享逻�
 api-client.js                 OpenAI 兼容 API 流式调用 + usage 解析
 bridge-client.js              工具解析（容错弯引号）、参数白名单、桥接调用
 web-tools.js                  联网搜索 / 网页抓取（搜索源切换、SSRF 防护、熔断缓存）
+markdown.js                   Markdown 渲染（表格/代码块/文件引用与 shell 高亮）
+web-reply.js                  网页端回复清洗（去掉站点自带提示文案）
 file-references.js            输入框文件名引用识别与装饰
 shell-highlight.js            输入框 shell 命令高亮（PowerShell / CMD）
 shell-commands.js             shell 命令词表（仅显示用，不授权执行）
@@ -81,6 +83,8 @@ bridge/                       Native Host / HTTP Bridge（Python）
 - `run_command` 经 shell 执行，确认卡片是主要防线，批准前请看清命令。
 
 ## 版本
+
+v1.3.1（2026-12-18）：Markdown 渲染抽为独立模块；网页端回复自动清除站点自带提示文案；ChatGPT 适配器适配新版附件轮（不回传用户工具结果）；新增 chatgpt / web-reply 单元测试。
 
 v1.3.0（2026-12-18）：输入区重设计（模型/风格/工作区移入输入框选项区、开关下沉）、外观主题（跟随系统/浅色/深色）、小窗与全屏模式、输入框文件名引用与 shell 命令高亮（附单元测试）。
 

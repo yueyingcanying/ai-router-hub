@@ -30,7 +30,7 @@ window.__AI_ROUTER_COMMON__?.registerAdapter({
     if (streamingNodes.length > 0) {
       const lastStream = streamingNodes[streamingNodes.length - 1];
       const md = lastStream.querySelector('.standard-markdown, .font-claude-response, .font-claude-message, .prose');
-      const txt = ((md || lastStream).innerText || '').trim();
+      const txt = window.__AI_ROUTER_COMMON__.replyMarkdown(md || lastStream);
       if (txt && txt !== promptTrimmed) return txt;
     }
 
@@ -42,7 +42,7 @@ window.__AI_ROUTER_COMMON__?.registerAdapter({
       return txt.length > 0 && (!promptTrimmed || txt !== promptTrimmed);
     });
     if (candidates.length > 0) {
-      return (candidates[candidates.length - 1].innerText || '').trim();
+      return window.__AI_ROUTER_COMMON__.replyMarkdown(candidates.at(-1));
     }
     return '';
   }
