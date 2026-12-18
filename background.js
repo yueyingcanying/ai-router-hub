@@ -125,6 +125,25 @@ async function findProviderTab(providerId) {
   return null;
 }
 
+// 工作台可能是独立小窗。网页端始终在同一浏览模式的普通窗口中打开。
+async function createProviderTab(url, active, source) {
+  const windows = await chrome.windows.getAll({ windowTypes: ['normal'] });
+  const candidates = windows.filter(w => w.incognito === Boolean(source?.incognito));
+  const target = candidates.find(w => w.id === source?.windowId)
+    || candidates.find(w => w.focused) || candidates[0];
+  if (!target) {
+    const created = await chrome.windows.create({
+      type: 'normal', url, focused: active, incognito: Boolean(source?.incognito)
+    });
+    const [tab] = await chrome.tabs.query({ windowId: created.id, active: true });
+    if (!tab) throw new Error('无法创建网页端标签页');
+    return tab;
+  }
+  const tab = await chrome.tabs.create({ windowId: target.id, url, active });
+  if (active && !target.focused) await chrome.windows.update(target.id, { focused: true });
+  return tab;
+}
+
 async function pingTab(tabId) {
   try {
     const res = await chrome.tabs.sendMessage(tabId, { type: 'PING_STATUS' });
@@ -255,11 +274,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           await chrome.windows.update(tab.windowId, { focused: true });
         }
       } else {
-        tab = await chrome.tabs.create({ url: cfg.url, active: msg.active !== false });
+        tab = await createProviderTab(cfg.url, msg.active !== false, sender.tab);
       }
       providerTabIds.set(msg.providerId, tab.id);
       sendResponse({ ok: true, tabId: tab.id });
-    })();
+    })().catch(err => sendResponse({ ok: false, error: err.message }));
     return true;
   }
 
@@ -268,11 +287,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       for (const [id, cfg] of Object.entries(WEB_PROVIDERS)) {
         const tab = await findProviderTab(id);
         if (!tab) {
-          await chrome.tabs.create({ url: cfg.url, active: false });
+          await createProviderTab(cfg.url, false, sender.tab);
         }
       }
       sendResponse({ ok: true });
-    })();
+    })().catch(err => sendResponse({ ok: false, error: err.message }));
     return true;
   }
 
@@ -314,7 +333,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       let tab = await findProviderTab(providerId);
       if (!tab) {
-        tab = await chrome.tabs.create({ url: cfg.url, active: false });
+        tab = await createProviderTab(cfg.url, false, sender.tab);
       }
       providerTabIds.set(providerId, tab.id);
       chrome.tabs.update(tab.id, { autoDiscardable: false }).catch(() => {});
@@ -353,7 +372,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           error: `无法连接到 ${cfg.name} 页面，请刷新该标签页后重试 (${err.message})`
         });
       }
-    })();
+    })().catch(err => sendResponse({ ok: false, error: err.message }));
     return true;
   }
 });

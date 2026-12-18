@@ -1,3 +1,5 @@
+import { fileReference, decorateFileNames } from './file-references.js';
+import { shellHtml } from './shell-highlight.js';
 import {
   DEFAULT_ROUTE_RULES,
   PROVIDER_LABELS,
@@ -62,6 +64,7 @@ const DEFAULT_SETTINGS = {
   routeRules: { ...DEFAULT_ROUTE_RULES }
 };
 
+const narrowWindow = window.matchMedia('(max-width: 720px)');
 const state = {
   settings: structuredClone(DEFAULT_SETTINGS),
   conversations: [],
@@ -82,7 +85,7 @@ const state = {
   followBottom: true,
   hasNewBelow: false,
   toolPanelOpen: localStorage.getItem('hubToolPanelOpen') === '1',
-  sidebarOpen: localStorage.getItem('hubSidebarOpen') !== '0'
+  sidebarOpen: !narrowWindow.matches && localStorage.getItem('hubSidebarOpen') !== '0'
 };
 
 const els = {
@@ -221,7 +224,69 @@ async function stopGeneration() {
   }
 }
 
+function initTheme() {
+  const select = document.getElementById('themeSelect');
+  function apply(value) {
+    select.value = ['light', 'dark'].includes(value) ? value : 'system';
+    document.documentElement.style.colorScheme = select.value === 'system' ? 'light dark' : select.value;
+  }
+  apply(localStorage.getItem('hubTheme'));
+  select.addEventListener('change', () => {
+    apply(select.value);
+    localStorage.setItem('hubTheme', select.value);
+  });
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'hubTheme') apply(event.newValue);
+  });
+}
+
+function matchProjectCommand(text) {
+  const name = /^\s*\/(\S+)/.exec(text)?.[1];
+  return name && state.projectCommands.find(command => command.name === name);
+}
+
+const mirror = document.getElementById('promptMirror');
+function syncMirror() {
+  const input = els.promptInput;
+  mirror.style.width = input.clientWidth + 'px';
+  mirror.scrollTop = input.scrollTop;
+  mirror.scrollLeft = input.scrollLeft;
+}
+
+function updatePrompt() {
+  const input = els.promptInput;
+  const text = input.value;
+  const command = matchProjectCommand(text);
+  input.parentElement.classList.toggle('is-command', Boolean(command));
+  mirror.replaceChildren();
+  if (command) {
+    const start = text.indexOf('/');
+    const token = document.createElement('span');
+    token.className = 'project-command';
+    token.textContent = '/' + command.name;
+    mirror.append(text.slice(0, start), token, text.slice(start + token.textContent.length), '\u200b');
+  }
+  const top = input.scrollTop;
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight, 200) + 'px';
+  input.scrollTop = top;
+  syncMirror();
+}
+
+function renderUserText(node, text) {
+  const match = /^【项目命令 (\/[^\s]+)】\n/.exec(text);
+  if (!match) {
+    node.textContent = text;
+    return;
+  }
+  const token = document.createElement('span');
+  token.className = 'project-command';
+  token.textContent = match[1];
+  node.replaceChildren('【项目命令 ', token, '】\n', text.slice(match[0].length));
+}
+
 async function init() {
+  initTheme();
   connectHubPort();
   await loadStorage();
   els.personaSelect.value = state.settings.persona || 'default';
@@ -279,6 +344,7 @@ async function loadProjectRules() {
   if (state.settings.bridge?.mode === 'http') {
     state.projectRulesText = '';
     state.projectCommands = [];
+    updatePrompt();
     return;
   }
   try {
@@ -290,6 +356,7 @@ async function loadProjectRules() {
     state.projectRulesText = '';
     state.projectCommands = [];
   }
+  updatePrompt();
 }
 
 async function loadStorage() {
@@ -472,6 +539,7 @@ function renderHistory() {
 
     item.append(title, del);
     item.addEventListener('click', async () => {
+      if (narrowWindow.matches) setSidebarOpen(false);
       finishSendAnim();
       setFollowBottom(true);
       state.activeConvId = conv.id;
@@ -517,9 +585,15 @@ function escapeHtml(str) {
 }
 
 function renderInlineLite(text) {
-  return escapeHtml(text)
-    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  // Format prose separately so code, terminal snippets and generated markup stay intact.
+  const inline = value => value.split(/(\x60[^\x60\n]+\x60)/g).map((part, index) => {
+    if (index % 2 === 0) return decorateFileNames(part);
+    const code = part.slice(1, -1);
+    return fileReference(code) || '<code>' + escapeHtml(code) + '</code>';
+  }).join('');
+  return text.split(/(\*\*[^*\n]+\*\*)/g).map((part, index) =>
+    index % 2 ? '<strong>' + inline(part.slice(2, -2)) + '</strong>' : inline(part)
+  ).join('');
 }
 
 // 把一行表格拆成单元格：\| 是转义的竖线、行内代码里的 | 不算分隔符
@@ -581,7 +655,9 @@ function renderMarkdownLite(text) {
   const blocks = [];
   const placeholderText = text.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
     const idx = blocks.length;
-    blocks.push(`<pre><code>${escapeHtml(code.trimEnd())}</code></pre>`);
+    const format = /^(sh|bash|zsh|fish|shell|shellscript|console|terminal|powershell|pwsh|ps1|cmd|bat|batch)$/i.test(lang)
+      ? source => shellHtml(source, lang) : escapeHtml;
+    blocks.push(`<pre><code>${format(code.trimEnd())}</code></pre>`);
     return `@@CODE_BLOCK_${idx}@@`;
   });
 
@@ -597,6 +673,24 @@ function renderMarkdownLite(text) {
   };
 
   for (let i = 0; i < lines.length; i++) {
+    const heading = /^(#{1,6})\s+(.+)$/.exec(lines[i]);
+    if (heading) {
+      flushText();
+      const level = heading[1].length;
+      parts.push(`<h${level}>${renderInlineLite(heading[2])}</h${level}>`);
+      continue;
+    }
+    if (/^[-*+]\s+\S/.test(lines[i])) {
+      flushText();
+      parts.push('<ul>');
+      do {
+        parts.push('<li>' + renderInlineLite(lines[i].slice(2).trim()) + '</li>');
+        i++;
+      } while (i < lines.length && /^[-*+]\s+\S/.test(lines[i]));
+      i--;
+      parts.push('</ul>');
+      continue;
+    }
     const aligns = i + 1 < lines.length ? parseTableSeparator(lines[i + 1]) : null;
     const headerCells = aligns && lines[i].includes('|') ? splitTableRow(lines[i]) : null;
     if (aligns && headerCells && headerCells.length === aligns.length && headerCells.length >= 2) {
@@ -622,6 +716,20 @@ function renderMarkdownLite(text) {
   return html;
 }
 
+// Only hide recognized calls when the UI already has their structured cards.
+function assistantText(m) {
+  const text = extractThinkBlock(m.content || '', m.reasoning || '');
+  if (m.toolCalls?.length) {
+    text.cleanContent = text.cleanContent
+      .replace(/<tool_call>[\s\S]*?<\/tool_call>|<\s*[|｜]\s*DSML\s*[|｜]\s*invoke\b[^>]*>[\s\S]*?<\s*\/\s*[|｜]\s*DSML\s*[|｜]\s*invoke\s*>/gi,
+        block => parseToolCalls(block).length ? '' : block)
+      .replace(/<\s*\/?\s*[|｜]\s*DSML\s*[|｜]\s*(?:calls|tool_calls)\s*>/gi, '')
+      .replace(/^\x60{3}(?:json|xml)?[ \t]*\n\s*\x60{3}[ \t]*$/gm, '')
+      .trim();
+  }
+  return text;
+}
+
 function fillAssistantBubble(wrap, m) {
   let thinkingBox = wrap.querySelector('.thinking-box');
   let bubble = wrap.querySelector('.msg-bubble');
@@ -631,7 +739,7 @@ function fillAssistantBubble(wrap, m) {
     wrap.appendChild(bubble);
   }
 
-  const { cleanContent, thinking } = extractThinkBlock(m.content || '', m.reasoning || '');
+  const { cleanContent, thinking } = assistantText(m);
   if (thinking) {
     if (!thinkingBox) {
       thinkingBox = document.createElement('details');
@@ -662,7 +770,7 @@ function fillAssistantBubble(wrap, m) {
 }
 
 function patchStreamingMessage(m) {
-  const wrap = els.messagesContainer.querySelector('.msg.assistant[data-streaming="1"]');
+  const wrap = els.messagesContainer.querySelector('.assistant-part[data-streaming="1"]');
   if (!wrap) {
     renderMessages();
     return;
@@ -719,7 +827,7 @@ function applySidebarOpen() {
 
 function setSidebarOpen(open) {
   state.sidebarOpen = open;
-  localStorage.setItem('hubSidebarOpen', open ? '1' : '0');
+  if (!narrowWindow.matches) localStorage.setItem('hubSidebarOpen', open ? '1' : '0');
   applySidebarOpen();
 }
 
@@ -1247,6 +1355,10 @@ function locateFileCard(path) {
   });
   const target = latestPending || latestDone;
   if (!target) return;
+  locateToolCard(conv, target);
+}
+
+function locateToolCard(conv, target) {
   closeFilePreview();
   setToolPanelOpen(true);
   locateToolRef = { tc: target, until: Date.now() + 900 };
@@ -1289,7 +1401,7 @@ function startSendAnimation({ msgId, convId, displayText, startRect, inputTextHe
   cloneWrap.setAttribute('aria-hidden', 'true');
   const cloneBubble = document.createElement('div');
   cloneBubble.className = 'msg-bubble';
-  cloneBubble.textContent = displayText;
+  renderUserText(cloneBubble, displayText);
   cloneWrap.appendChild(cloneBubble);
   cloneWrap.style.left = `${target.left}px`;
   cloneWrap.style.top = `${target.top}px`;
@@ -1318,6 +1430,79 @@ function startSendAnimation({ msgId, convId, displayText, startRect, inputTextHe
 }
 
 // 右侧工具栏：列出当前会话全部工具调用，可隐藏/保持展开（状态持久化）
+function storedToolResult(tool, res) {
+  const suffix = '... [结果过长，界面仅保留前 20000 字符]';
+  if (tool === 'run_command' && typeof res?.output === 'string') {
+    // Clip the output before serialization so the exit code can always be read.
+    return JSON.stringify({ exitCode: res.exitCode, output: clipText(res.output, TOOL_RESULT_STORE_CAP, suffix) });
+  }
+  return clipText(JSON.stringify(res, null, 2), TOOL_RESULT_STORE_CAP, suffix);
+}
+
+function renderTerminal(card, header, tc) {
+  const command = String(tc.call.command ?? '');
+  card.classList.add('terminal-card');
+  header.innerHTML = '<span class="terminal-title"><b aria-hidden="true">&gt;_</b> 终端</span>';
+  const preview = document.createElement('code');
+  preview.className = 'terminal-preview';
+  preview.innerHTML = shellHtml(command);
+  header.append(preview);
+
+  const box = document.createElement('div');
+  box.className = 'terminal-box';
+  const line = document.createElement('div');
+  line.className = 'terminal-line';
+  const code = preview.cloneNode(true);
+  code.removeAttribute('class');
+  const copy = document.createElement('button');
+  copy.className = 'btn-icon';
+  copy.title = '复制命令';
+  copy.setAttribute('aria-label', copy.title);
+  copy.innerHTML = iconSvg('copy');
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      copy.innerHTML = iconSvg('check');
+      copy.title = '已复制';
+    } catch {
+      copy.title = '复制失败，请手动选择命令';
+      copy.innerHTML = iconSvg('x');
+    }
+    setTimeout(() => {
+      copy.innerHTML = iconSvg('copy');
+      copy.title = '复制命令';
+    }, 1600);
+  });
+  line.append(code, copy);
+  box.append(line);
+
+  let output = tc.result;
+  let exitCode;
+  if (tc.status === 'done' && output) {
+    try {
+      const result = JSON.parse(output);
+      if (typeof result?.output === 'string') {
+        output = result.output;
+        exitCode = result.exitCode;
+      }
+    } catch { /* Older clipped results may contain incomplete JSON. Keep the original text. */ }
+  }
+  if (output) {
+    const log = document.createElement('pre');
+    log.className = 'terminal-output tool-card-body';
+    log.innerHTML = highlightFeedback(String(output), 'run_command');
+    box.append(log);
+  }
+  const badge = document.createElement('span');
+  const failed = tc.status === 'error' || (Number.isInteger(exitCode) && exitCode !== 0);
+  const status = failed ? 'error' : tc.status === 'done' ? 'ok' : toolPhase(tc);
+  badge.className = 'tool-status-badge ' + status;
+  badge.textContent = ({queued:'排队中', pending:'待确认', ok:'已执行', rejected:'已拒绝', error:'执行失败'})[status] || '执行中';
+  if (Number.isInteger(exitCode)) badge.textContent += ' · ' + exitCode;
+  header.append(badge);
+  card.append(header, box);
+}
+
 function renderToolPanel(conv) {
   els.toolPanel.classList.toggle('hidden', !state.toolPanelOpen);
   els.resizerRight.classList.toggle('hidden', !state.toolPanelOpen);
@@ -1359,70 +1544,73 @@ function renderToolPanel(conv) {
     }
     const header = document.createElement('summary');
     header.className = 'tool-card-header';
-    header.textContent = `🛠️ ${tc.call.tool} `;
-    if (tc.call.path) {
-      const link = document.createElement('span');
-      link.className = 'tool-file-link';
-      link.textContent = tc.call.path;
-      link.title = '点击预览文件当前内容';
-      link.addEventListener('click', (e) => { e.preventDefault(); openFilePreview(tc.call.path); });
-      header.appendChild(link);
-    } else if (tc.call.command) {
-      header.appendChild(document.createTextNode(tc.call.command));
-    } else if (tc.call.query) {
-      header.appendChild(document.createTextNode(tc.call.query));
-    } else if (tc.call.url) {
-      header.appendChild(document.createTextNode(tc.call.url));
-    }
-    const badge = document.createElement('span');
-    badge.className = 'tool-status-badge';
-    badge.textContent =
-      tc.status === 'done' ? '✅ 已执行' : tc.status === 'rejected' ? '⛔ 已拒绝' : tc.status === 'error' ? '❌ 失败' : '⏳ 待确认';
-    header.appendChild(badge);
-    card.appendChild(header);
-
-    if (isFileMod) {
-      // 改动 / 结果 / 参数 三页签
-      let tab = toolCardTab.get(tc);
-      if (!tab) tab = tc.status === 'error' ? 'result' : 'diff';
-      const tabs = document.createElement('div');
-      tabs.className = 'tool-tabs';
-      const panes = {};
-      [['diff', '改动'], ['result', '结果'], ['params', '参数']].forEach(([key, label]) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'tool-tab' + (tab === key ? ' active' : '');
-        b.textContent = label;
-        b.addEventListener('click', (e) => {
-          e.preventDefault();
-          toolCardTab.set(tc, key);
-          tabs.querySelectorAll('.tool-tab').forEach((x) => x.classList.toggle('active', x === b));
-          Object.entries(panes).forEach(([k, el]) => el.classList.toggle('hidden', k !== key));
-        });
-        tabs.appendChild(b);
-      });
-      card.appendChild(tabs);
-
-      panes.diff = buildDiffView(tc);
-      panes.diff.classList.toggle('hidden', tab !== 'diff');
-      card.appendChild(panes.diff);
-
-      panes.result = document.createElement('div');
-      panes.result.className = 'tool-card-body';
-      panes.result.textContent = tc.result || '（尚无结果）';
-      panes.result.classList.toggle('hidden', tab !== 'result');
-      card.appendChild(panes.result);
-
-      panes.params = document.createElement('div');
-      panes.params.className = 'tool-card-body';
-      panes.params.textContent = JSON.stringify(tc.call, null, 2);
-      panes.params.classList.toggle('hidden', tab !== 'params');
-      card.appendChild(panes.params);
+    if (tc.call.tool === 'run_command') {
+      renderTerminal(card, header, tc);
     } else {
-      const body = document.createElement('div');
-      body.className = 'tool-card-body';
-      body.textContent = tc.result || JSON.stringify(tc.call, null, 2);
-      card.appendChild(body);
+      header.textContent = `🛠️ ${tc.call.tool} `;
+      if (tc.call.path) {
+        const link = document.createElement('span');
+        link.className = 'tool-file-link';
+        link.innerHTML = fileReference(tc.call.path) || escapeHtml(String(tc.call.path));
+        link.title = '点击预览文件当前内容';
+        link.addEventListener('click', (e) => { e.preventDefault(); openFilePreview(tc.call.path); });
+        header.appendChild(link);
+      } else if (tc.call.query) {
+        header.appendChild(document.createTextNode(tc.call.query));
+      } else if (tc.call.url) {
+        header.appendChild(document.createTextNode(tc.call.url));
+      }
+      const badge = document.createElement('span');
+      badge.className = 'tool-status-badge';
+      badge.textContent =
+        toolPhase(tc) === 'running' ? '执行中' : toolPhase(tc) === 'queued' ? '排队中' :
+        tc.status === 'done' ? '✅ 已执行' : tc.status === 'rejected' ? '⛔ 已拒绝' : tc.status === 'error' ? '❌ 失败' : '⏳ 待确认';
+      header.appendChild(badge);
+      card.appendChild(header);
+
+      if (isFileMod) {
+        // 改动 / 结果 / 参数 三页签
+        let tab = toolCardTab.get(tc);
+        if (!tab) tab = tc.status === 'error' ? 'result' : 'diff';
+        const tabs = document.createElement('div');
+        tabs.className = 'tool-tabs';
+        const panes = {};
+        [['diff', '改动'], ['result', '结果'], ['params', '参数']].forEach(([key, label]) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'tool-tab' + (tab === key ? ' active' : '');
+          b.textContent = label;
+          b.addEventListener('click', (e) => {
+            e.preventDefault();
+            toolCardTab.set(tc, key);
+            tabs.querySelectorAll('.tool-tab').forEach((x) => x.classList.toggle('active', x === b));
+            Object.entries(panes).forEach(([k, el]) => el.classList.toggle('hidden', k !== key));
+          });
+          tabs.appendChild(b);
+        });
+        card.appendChild(tabs);
+
+        panes.diff = buildDiffView(tc);
+        panes.diff.classList.toggle('hidden', tab !== 'diff');
+        card.appendChild(panes.diff);
+
+        panes.result = document.createElement('div');
+        panes.result.className = 'tool-card-body';
+        panes.result.textContent = tc.result || '（尚无结果）';
+        panes.result.classList.toggle('hidden', tab !== 'result');
+        card.appendChild(panes.result);
+
+        panes.params = document.createElement('div');
+        panes.params.className = 'tool-card-body';
+        panes.params.textContent = JSON.stringify(tc.call, null, 2);
+        panes.params.classList.toggle('hidden', tab !== 'params');
+        card.appendChild(panes.params);
+      } else {
+        const body = document.createElement('div');
+        body.className = 'tool-card-body';
+        body.textContent = tc.result || JSON.stringify(tc.call, null, 2);
+        card.appendChild(body);
+      }
     }
 
     if (tc.status === 'pending' && tc.confirmReason) {
@@ -1431,7 +1619,7 @@ function renderToolPanel(conv) {
       warn.textContent = `⚠️ ${tc.confirmReason}`;
       card.appendChild(warn);
     }
-    if (tc.status === 'pending') {
+    if (toolPhase(tc) === 'pending') {
       const tcActions = document.createElement('div');
       tcActions.className = 'tool-card-actions tool-card-actions-pending';
       const approveBtn = document.createElement('button');
@@ -1455,7 +1643,128 @@ function renderToolPanel(conv) {
   }
 }
 
+// Group only across a tool response, never across a real user prompt.
+function chatGroups(messages, start) {
+  const groups = [];
+  for (let i = start; i < messages.length; i++) {
+    const m = messages[i];
+    const last = groups.at(-1);
+    const prev = last?.parts.at(-1);
+    if (isToolFeedbackMsg(m) && prev?.message.role === 'assistant' && !prev.feedback &&
+        (prev.message.toolCalls?.length || m.kind === 'tool_result')) {
+      prev.feedback = m;
+      continue;
+    }
+    const before = prev?.message;
+    const continues = prev?.feedback && m.role === 'assistant' &&
+      (before.providerId || before.modelDisplay) &&
+      before.providerId === m.providerId && before.modelDisplay === m.modelDisplay;
+    const group = continues ? last : { start: i, parts: [], usage: {} };
+    if (!continues) groups.push(group);
+    group.parts.push({ message: m, feedback: null });
+    for (const key of ['prompt', 'cacheHit', 'completion']) {
+      if (m.usage?.[key] != null) group.usage[key] = (group.usage[key] || 0) + Number(m.usage[key]);
+    }
+  }
+  return groups;
+}
+
+// Only elapsed durations are persisted. A page reload must never resume an old timer.
+const workStarts = new WeakMap();
+const queuedTools = new WeakSet();
+const progressClocks = new Set();
+function startWork(item) {
+  workStarts.set(item, performance.now());
+}
+function elapsedWork(item) {
+  const start = workStarts.get(item);
+  return start == null ? item.elapsedMs : Math.max(0, performance.now() - start);
+}
+function endWork(item) {
+  item.elapsedMs = Math.round(elapsedWork(item));
+  workStarts.delete(item);
+}
+function durationLabel(ms) {
+  if (ms < 1000) return '<1s';
+  const seconds = Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  return [minutes && minutes + 'm', seconds % 60 && seconds % 60 + 's'].filter(Boolean).join(' ');
+}
+function toolPhase(tc) {
+  if (workStarts.has(tc)) return 'running';
+  if (queuedTools.has(tc)) return 'queued';
+  return tc.status;
+}
+setInterval(() => {
+  for (const update of progressClocks) update();
+}, 500);
+
+function renderWorkProgress(row, group) {
+  const messages = group.parts.map(part => part.message);
+  const calls = messages.flatMap(message => message.toolCalls || []);
+  const timed = [...messages, ...calls];
+  const active = timed.some(item => workStarts.has(item));
+  const known = messages.every(item => workStarts.has(item) || Number.isFinite(item.elapsedMs));
+  if (!known && !calls.length) return;
+  const bar = document.createElement(calls.length ? 'button' : 'div');
+  bar.className = 'work-progress';
+  const pending = calls.filter(tc => toolPhase(tc) === 'pending').length;
+  if (known) {
+    const clock = document.createElement('span');
+    const update = () => {
+      const elapsed = timed.reduce((sum, item) => sum + (elapsedWork(item) || 0), 0);
+      clock.textContent = (active ? 'Working for ' : 'Worked for ') + durationLabel(elapsed);
+    };
+    update();
+    if (active) progressClocks.add(update);
+    bar.append(clock);
+  }
+  bar.title = '模型生成与工具执行用时，不含等待确认';
+  if (calls.length) {
+    bar.type = 'button';
+    const finished = calls.filter(tc => ['done', 'error', 'rejected'].includes(tc.status)).length;
+    const step = document.createElement('span');
+    step.className = 'work-steps';
+    step.style.setProperty('--complete', (finished / calls.length * 100) + '%');
+    step.textContent = finished + '/' + calls.length + (calls.length === 1 ? ' step' : ' steps');
+    const arrow = document.createElement('span');
+    arrow.className = 'work-arrow';
+    bar.append(arrow, step);
+    const buttons = [...row.querySelectorAll('.feedback-toggle')];
+    const sync = () => {
+      const expanded = buttons.every(button => button.getAttribute('aria-expanded') === 'true');
+      bar.setAttribute('aria-expanded', String(expanded));
+      bar.title = (expanded ? '收起' : '展开') + '本轮全部步骤 · 已结束数 / 工具总数 · 耗时不含等待确认';
+    };
+    bar.setAttribute('aria-controls', buttons.map(b => b.getAttribute('aria-controls')).join(' '));
+    buttons.forEach(button => button.addEventListener('click', sync));
+    sync();
+    bar.addEventListener('click', () => {
+      const wasOpen = bar.getAttribute('aria-expanded');
+      buttons.forEach(button => {
+        if (button.getAttribute('aria-expanded') === wasOpen) button.click();
+      });
+    });
+    if (pending) {
+      const note = document.createElement('span');
+      note.className = 'feedback-pending';
+      note.textContent = pending + ' 项待确认';
+      bar.append(note);
+    }
+    const failures = calls.filter(tc => tc.status === 'error' || tc.status === 'rejected' ||
+      /^exitCode: -?[1-9]/.test(tc.modelResult || '')).length;
+    if (failures) {
+      const note = document.createElement('span');
+      note.className = 'feedback-bad';
+      note.textContent = failures + ' 项异常';
+      bar.append(note);
+    }
+  }
+  row.querySelector('.msg-meta').after(bar);
+}
+
 function renderMessages() {
+  progressClocks.clear();
   const conv = getActiveConv();
   if (!conv || conv.messages.length === 0) {
     els.welcomeView.classList.remove('hidden');
@@ -1487,205 +1796,214 @@ function renderMessages() {
     els.messagesContainer.appendChild(bar);
   }
 
-  conv.messages.forEach((m, index) => {
-    if (!state.showHiddenContext && latestUserIdx > 0 && index < latestUserIdx) return;
-    const wrap = document.createElement('div');
-    wrap.className = `msg ${m.role}`;
-    wrap.dataset.msgId = ensureMsgId(m);
-    if (m.role === 'assistant' && m.streaming) wrap.dataset.streaming = '1';
-    if (m.role === 'assistant') {
-      if (m.streaming && !enteredAssistantIds.has(m.id)) {
-        enteredAssistantIds.add(m.id);
-        if (!prefersReducedMotion()) wrap.classList.add('msg-enter');
-      } else if (!m.streaming) {
-        enteredAssistantIds.add(m.id);
+  const start = state.showHiddenContext ? 0 : Math.max(0, latestUserIdx);
+  for (const group of chatGroups(conv.messages, start)) {
+    const row = document.createElement('div');
+    const assistant = group.parts[0].message.role === 'assistant';
+    row.className = 'msg ' + group.parts[0].message.role;
+    let stepOffset = 0;
+    group.parts.forEach(({ message: m, feedback }, partIndex) => {
+      const wrap = assistant ? document.createElement('div') : row;
+      if (assistant) {
+        wrap.className = 'assistant-part';
+        row.append(wrap);
       }
-    }
-
-    if (m.role === 'assistant') {
-      const meta = document.createElement('div');
-      meta.className = 'msg-meta';
-      const tag = document.createElement('span');
-      tag.className = 'model-tag';
-      tag.textContent = m.modelDisplay || PROVIDER_LABELS[m.providerId] || m.providerId;
-      meta.appendChild(tag);
-
-      if (m.routeReason) {
-        const reason = document.createElement('span');
-        reason.textContent = m.routeReason;
-        meta.appendChild(reason);
-      }
-      if (m.usage) {
-        const u = document.createElement('span');
-        const parts = [];
-        if (m.usage.prompt != null) parts.push(`输入 ${m.usage.prompt}`);
-        if (m.usage.cacheHit != null) parts.push(`缓存命中 ${m.usage.cacheHit}`);
-        if (m.usage.completion != null) parts.push(`输出 ${m.usage.completion}`);
-        u.textContent = parts.join(' · ');
-        meta.appendChild(u);
-      }
-      wrap.appendChild(meta);
-    }
-
-    const bubble = document.createElement('div');
-    bubble.className = 'msg-bubble';
-    if (animatingMessageIds.has(m.id)) bubble.classList.add('msg-bubble-anim-hidden');
-    wrap.appendChild(bubble);
-
-    if (m.error) {
-      const errBox = document.createElement('div');
-      errBox.className = 'error-box';
-      const errSpan = document.createElement('span');
-      errSpan.textContent = m.error;
-      errBox.appendChild(errSpan);
-
-      if (m.needsUserAction && m.providerId?.endsWith('-web')) {
-        const jumpBtn = document.createElement('button');
-        jumpBtn.className = 'btn-secondary btn-sm';
-        jumpBtn.textContent = '前往标签页登录/验证';
-        jumpBtn.addEventListener('click', () => {
-          chrome.runtime.sendMessage({
-            type: 'OPEN_PROVIDER_TAB',
-            providerId: m.providerId,
-            active: true
-          });
-        });
-        errBox.appendChild(jumpBtn);
-      }
-      bubble.appendChild(errBox);
-    } else if (m.role === 'user') {
-      bubble.textContent = m.content;
-    } else {
-      fillAssistantBubble(wrap, m);
-    }
-
-    if (Array.isArray(m.toolCalls) && m.toolCalls.length > 0) {
-      const counts = {};
-      let pendingCount = 0;
-      m.toolCalls.forEach((tc) => {
-        counts[tc.call.tool] = (counts[tc.call.tool] || 0) + 1;
-        if (tc.status === 'pending') pendingCount += 1;
-      });
-      const line = document.createElement('button');
-      line.className = 'tool-summary-line';
-      line.textContent =
-        `🛠️ ${m.toolCalls.length} 个工具调用（${Object.entries(counts).map(([t, n]) => `${t}×${n}`).join('、')}）` +
-        (pendingCount ? ` · ⏳ ${pendingCount} 个待确认` : '') +
-        ' · 在右侧工具栏查看';
-      line.addEventListener('click', () => setToolPanelOpen(true));
-      wrap.appendChild(line);
-
-      // 本轮每文件累计增删（各次操作累计，非净变化）；拒绝/失败不计，待确认单独标识
-      const diffByFile = {};
-      const countLines = (t) => (t ? String(t).split('\n').length : 0);
-      m.toolCalls.forEach((tc) => {
-        if (!FILE_MOD_TOOLS.has(tc.call.tool) || !tc.call.path) return;
-        const d = (diffByFile[tc.call.path] ||= { add: 0, del: 0, times: 0, pending: 0 });
-        if (tc.status === 'pending') { d.pending += 1; return; }
-        if (tc.status !== 'done') return;
-        d.times += 1;
-        if (tc.diffAdd != null || tc.diffDel != null) {
-          d.add += tc.diffAdd || 0;
-          d.del += tc.diffDel || 0;
-        } else if (tc.call.tool === 'edit_file') {
-          d.del += countLines(tc.call.target);
-          d.add += countLines(tc.call.replacement);
-        } else if (tc.call.tool === 'write_file') {
-          d.add += countLines(tc.call.content);
-        } else if (tc.call.tool === 'delete_file') {
-          d.del += 1;
+      wrap.dataset.msgId = ensureMsgId(m);
+      if (m.role === 'assistant' && m.streaming) wrap.dataset.streaming = '1';
+      if (m.role === 'assistant') {
+        if (m.streaming && !enteredAssistantIds.has(m.id)) {
+          enteredAssistantIds.add(m.id);
+          if (!prefersReducedMotion()) wrap.classList.add('msg-enter');
+        } else if (!m.streaming) {
+          enteredAssistantIds.add(m.id);
         }
-      });
-      const diffEntries = Object.entries(diffByFile).filter(([, d]) => d.times > 0 || d.pending > 0);
-      if (diffEntries.length > 0) {
-        const diffLine = document.createElement('div');
-        diffLine.className = 'diff-stat-line';
-        diffLine.title = '本轮累计增删行数（各次操作累计，非最终净变化），点击查看改动';
-        const prefix = document.createElement('span');
-        prefix.className = 'diff-stat-prefix';
-        prefix.textContent = '本轮累计 ';
-        diffLine.appendChild(prefix);
-        diffEntries.forEach(([path, d], i) => {
-          if (i > 0) diffLine.appendChild(document.createTextNode(' · '));
-          const fileBtn = document.createElement('button');
-          fileBtn.type = 'button';
-          fileBtn.className = 'diff-stat-file';
-          fileBtn.title = `查看 ${path} 的改动（本轮累计增删）`;
-          fileBtn.textContent = path + (d.times > 1 ? `（${d.times} 次修改）` : '');
-          fileBtn.addEventListener('click', () => locateFileCard(path));
-          diffLine.appendChild(fileBtn);
-          if (d.times > 0) {
-            const add = document.createElement('span');
-            add.className = 'diff-add';
-            add.textContent = `+${d.add}`;
-            const del = document.createElement('span');
-            del.className = 'diff-del';
-            del.textContent = ` −${d.del}`;
-            diffLine.append(add, del);
-          }
-          if (d.pending > 0) {
-            const pend = document.createElement('span');
-            pend.className = 'diff-pending';
-            pend.textContent = ` ⏳ ${d.pending} 待确认`;
-            diffLine.appendChild(pend);
+      }
+
+      if (assistant && partIndex === 0) {
+        const meta = document.createElement('div');
+        meta.className = 'msg-meta';
+        const tag = document.createElement('span');
+        tag.className = 'model-tag';
+        tag.textContent = m.modelDisplay || PROVIDER_LABELS[m.providerId] || m.providerId;
+        meta.appendChild(tag);
+
+        if (m.routeReason) {
+          const reason = document.createElement('span');
+          reason.textContent = m.routeReason;
+          meta.appendChild(reason);
+        }
+        if (Object.keys(group.usage).length) {
+          const u = document.createElement('span');
+          const parts = [];
+          if (group.usage.prompt != null) parts.push(`输入 ${group.usage.prompt}`);
+          if (group.usage.cacheHit != null) parts.push(`缓存命中 ${group.usage.cacheHit}`);
+          if (group.usage.completion != null) parts.push(`输出 ${group.usage.completion}`);
+          u.textContent = parts.join(' · ');
+          meta.appendChild(u);
+        }
+        wrap.appendChild(meta);
+      }
+
+      const bubble = document.createElement('div');
+      bubble.className = 'msg-bubble';
+      if (animatingMessageIds.has(m.id)) bubble.classList.add('msg-bubble-anim-hidden');
+      wrap.appendChild(bubble);
+
+      if (m.error) {
+        const errBox = document.createElement('div');
+        errBox.className = 'error-box';
+        const errSpan = document.createElement('span');
+        errSpan.textContent = m.error;
+        errBox.appendChild(errSpan);
+
+        if (m.needsUserAction && m.providerId?.endsWith('-web')) {
+          const jumpBtn = document.createElement('button');
+          jumpBtn.className = 'btn-secondary btn-sm';
+          jumpBtn.textContent = '前往标签页登录/验证';
+          jumpBtn.addEventListener('click', () => {
+            chrome.runtime.sendMessage({
+              type: 'OPEN_PROVIDER_TAB',
+              providerId: m.providerId,
+              active: true
+            });
+          });
+          errBox.appendChild(jumpBtn);
+        }
+        bubble.appendChild(errBox);
+      } else if (isToolFeedbackMsg(m)) {
+        renderToolFeedback(bubble, m, m, conv);
+      } else if (m.role === 'user') {
+        renderUserText(bubble, m.content);
+      } else {
+        fillAssistantBubble(wrap, m);
+      }
+
+      if (assistant && (m.toolCalls?.length || feedback)) {
+        const tools = document.createElement('div');
+        const details = renderToolFeedback(tools, m, feedback, conv, stepOffset);
+        stepOffset += m.toolCalls?.length || 0;
+        wrap.append(tools);
+
+        // 本轮每文件累计增删（各次操作累计，非净变化）；拒绝/失败不计，待确认单独标识
+        const diffByFile = {};
+        const countLines = (t) => (t ? String(t).split('\n').length : 0);
+        (m.toolCalls || []).forEach((tc) => {
+          if (!FILE_MOD_TOOLS.has(tc.call.tool) || !tc.call.path) return;
+          const d = (diffByFile[tc.call.path] ||= { add: 0, del: 0, times: 0, pending: 0 });
+          if (tc.status === 'pending') { d.pending += 1; return; }
+          if (tc.status !== 'done') return;
+          d.times += 1;
+          if (tc.diffAdd != null || tc.diffDel != null) {
+            d.add += tc.diffAdd || 0;
+            d.del += tc.diffDel || 0;
+          } else if (tc.call.tool === 'edit_file') {
+            d.del += countLines(tc.call.target);
+            d.add += countLines(tc.call.replacement);
+          } else if (tc.call.tool === 'write_file') {
+            d.add += countLines(tc.call.content);
+          } else if (tc.call.tool === 'delete_file') {
+            d.del += 1;
           }
         });
-        wrap.appendChild(diffLine);
+        const diffEntries = Object.entries(diffByFile).filter(([, d]) => d.times > 0 || d.pending > 0);
+        if (diffEntries.length > 0) {
+          const diffLine = document.createElement('div');
+          diffLine.className = 'diff-stat-line';
+          diffLine.title = '本轮累计增删行数（各次操作累计，非最终净变化），点击查看改动';
+          const prefix = document.createElement('span');
+          prefix.className = 'diff-stat-prefix';
+          prefix.textContent = '本轮累计 ';
+          diffLine.appendChild(prefix);
+          diffEntries.forEach(([path, d], i) => {
+            if (i > 0) diffLine.appendChild(document.createTextNode(' · '));
+            const fileBtn = document.createElement('button');
+            fileBtn.type = 'button';
+            fileBtn.className = 'diff-stat-file';
+            fileBtn.title = `查看 ${path} 的改动（本轮累计增删）`;
+            fileBtn.textContent = path + (d.times > 1 ? `（${d.times} 次修改）` : '');
+            fileBtn.addEventListener('click', () => locateFileCard(path));
+            diffLine.appendChild(fileBtn);
+            if (d.times > 0) {
+              const add = document.createElement('span');
+              add.className = 'diff-add';
+              add.textContent = `+${d.add}`;
+              const del = document.createElement('span');
+              del.className = 'diff-del';
+              del.textContent = ` −${d.del}`;
+              diffLine.append(add, del);
+            }
+            if (d.pending > 0) {
+              const pend = document.createElement('span');
+              pend.className = 'diff-pending';
+              pend.textContent = ` ⏳ ${d.pending} 待确认`;
+              diffLine.appendChild(pend);
+            }
+          });
+          details.appendChild(diffLine);
+        }
       }
-    }
 
-    const allToolsDone = !m.toolCalls || m.toolCalls.every((t) => t.status !== 'pending');
-    if (m.role === 'assistant' && !m.streaming && !m.error && m.isPlanTurn && !m.planApproved && allToolsDone) {
-      const planBar = document.createElement('div');
-      planBar.className = 'plan-bar';
-      const titleSpan = document.createElement('span');
-      titleSpan.className = 'plan-bar-title';
-      titleSpan.textContent = '📋 Plan 模式：确认该计划后将自动切换为执行模式并开始修改文件';
+      const allToolsDone = !m.toolCalls || m.toolCalls.every((t) => t.status !== 'pending');
+      if (m.role === 'assistant' && !m.streaming && !m.error && m.isPlanTurn && !m.planApproved && allToolsDone) {
+        const planBar = document.createElement('div');
+        planBar.className = 'plan-bar';
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'plan-bar-title';
+        titleSpan.textContent = '📋 Plan 模式：确认该计划后将自动切换为执行模式并开始修改文件';
 
-      const btnWrap = document.createElement('div');
-      btnWrap.className = 'plan-bar-actions';
+        const btnWrap = document.createElement('div');
+        btnWrap.className = 'plan-bar-actions';
 
-      const approvePlanBtn = document.createElement('button');
-      approvePlanBtn.className = 'btn-approve';
-      setBtnContent(approvePlanBtn, 'check', '批准计划并开始执行');
-      approvePlanBtn.addEventListener('click', async () => {
-        m.planApproved = true;
-        els.planModeToggle.checked = false;
-        els.agentModeToggle.checked = true;
-        await saveStorage();
-        handleSend('计划已批准，请严格按照上述计划开始逐步执行修改并验证。', m.providerId);
-      });
+        const approvePlanBtn = document.createElement('button');
+        approvePlanBtn.className = 'btn-approve';
+        setBtnContent(approvePlanBtn, 'check', '批准计划并开始执行');
+        approvePlanBtn.addEventListener('click', async () => {
+          m.planApproved = true;
+          els.planModeToggle.checked = false;
+          els.agentModeToggle.checked = true;
+          await saveStorage();
+          handleSend('计划已批准，请严格按照上述计划开始逐步执行修改并验证。', m.providerId);
+        });
 
-      const revisePlanBtn = document.createElement('button');
-      revisePlanBtn.className = 'btn-secondary btn-sm';
-      setBtnContent(revisePlanBtn, 'pen-line', '批注/调整计划');
-      revisePlanBtn.addEventListener('click', () => {
-        els.promptInput.value = '请调整上述计划：';
-        els.promptInput.focus();
-      });
+        const revisePlanBtn = document.createElement('button');
+        revisePlanBtn.className = 'btn-secondary btn-sm';
+        setBtnContent(revisePlanBtn, 'pen-line', '批注/调整计划');
+        revisePlanBtn.addEventListener('click', () => {
+          els.promptInput.value = '请调整上述计划：';
+          updatePrompt();
+          els.promptInput.focus();
+        });
 
-      btnWrap.append(approvePlanBtn, revisePlanBtn);
-      planBar.append(titleSpan, btnWrap);
-      wrap.appendChild(planBar);
-    }
+        btnWrap.append(approvePlanBtn, revisePlanBtn);
+        planBar.append(titleSpan, btnWrap);
+        wrap.appendChild(planBar);
+      }
 
-    if (m.role === 'assistant' && !m.streaming) {
+    });
+
+    if (assistant) renderWorkProgress(row, group);
+    if (assistant && !group.parts.at(-1).message.streaming) {
       const actions = document.createElement('div');
       actions.className = 'msg-actions';
 
       const copyBtn = document.createElement('button');
       copyBtn.className = 'action-link';
       setBtnContent(copyBtn, 'copy', '复制');
-      copyBtn.addEventListener('click', () => {
-        const { cleanContent } = extractThinkBlock(m.content || '', m.reasoning || '');
-        navigator.clipboard.writeText(cleanContent || m.content || '');
-        setBtnContent(copyBtn, 'check', '已复制');
+      copyBtn.addEventListener('click', async () => {
+        const text = group.parts.map(({ message }) =>
+          message.error || assistantText(message).cleanContent).filter(Boolean).join('\n\n');
+        try {
+          await navigator.clipboard.writeText(text);
+          setBtnContent(copyBtn, 'check', '已复制');
+        } catch {
+          setBtnContent(copyBtn, 'x', '复制失败');
+        }
         setTimeout(() => setBtnContent(copyBtn, 'copy', '复制'), 1200);
       });
 
       const retrySel = document.createElement('select');
       retrySel.className = 'retry-select';
-      retrySel.innerHTML = `<option value="">🔄 换模型重答...</option>` +
+      retrySel.innerHTML = `<option value="">换模型重答…</option>` +
         Object.entries(PROVIDER_LABELS)
           .map(([id, label]) => `<option value="${id}">${label}</option>`)
           .join('');
@@ -1693,19 +2011,217 @@ function renderMessages() {
         if (!retrySel.value) return;
         const targetProvider = retrySel.value;
         retrySel.value = '';
-        retryWithProvider(index, targetProvider);
+        retryWithProvider(group.start, targetProvider);
       });
 
       actions.append(copyBtn, retrySel);
-      wrap.appendChild(actions);
+      row.appendChild(actions);
     }
-
-    els.messagesContainer.appendChild(wrap);
-  });
+    els.messagesContainer.appendChild(row);
+  }
 
   if (activeSendAnim && activeSendAnim.convId !== conv.id) finishSendAnim();
   renderToolPanel(conv);
   scrollChatToBottom();
+}
+
+const feedbackLabels = {
+  read_file: '读取文件', list_dir: '目录', run_command: '终端', write_file: '写入文件',
+  edit_file: '编辑文件', delete_file: '删除文件', web_search: '搜索', fetch_url: '网页'
+};
+
+function feedbackParts(message) {
+  const text = message.content;
+  if (!message.partLengths?.length) {
+    // Older conversations only stored the joined text.
+    return text.split(/\n\n(?=\[TOOL_(?:RESULT|BLOCKED|ERROR) \w+(?: \(\w+\))?\])/);
+  }
+  const parts = [];
+  let start = 0;
+  for (const length of message.partLengths) {
+    if (start >= text.length) break;
+    const end = start + length;
+    if (text.slice(end, end + 8) !== '\n\n[TOOL_') {
+      parts.push(text.slice(start));
+      break;
+    }
+    parts.push(text.slice(start, end));
+    start = end + 2;
+  }
+  return parts;
+}
+
+function highlightFeedback(text, tool, path) {
+  if (tool === 'list_dir') {
+    return text.split('\n').map(line => line.endsWith('/')
+      ? '<span class="shell-name">' + escapeHtml(line) + '</span>' : escapeHtml(line)).join('\n');
+  }
+  if (tool === 'read_file' && /\.(sh|bash|zsh|fish|ps1|psm1|cmd|bat)$/i.test(path)) {
+    return shellHtml(text, path.split('.').pop());
+  }
+  // Escape unmatched text as well as highlighted tokens. Tool output is untrusted.
+  if (tool === 'run_command') {
+    return text.split('\n').map(line => {
+      const stat = /^(.*\|\s+\d+\s+)(\+*)(-*)$/.exec(line);
+      if (stat && (stat[2] || stat[3])) {
+        return highlightTokens(stat[1]) + '<span class="feedback-add">' + stat[2] +
+          '</span><span class="feedback-del">' + stat[3] + '</span>';
+      }
+      return highlightTokens(line);
+    }).join('\n');
+  }
+  return highlightTokens(text);
+}
+
+function highlightTokens(text) {
+  const tokens = /(?<add>^\+[^\n]*)|(?<del>^-[^\n]*)|(?<comment>\/\/[^\n]*|^[ \t]*#[^\n]*)|(?<string>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(?<keyword>\b(?:const|let|var|function|class|return|if|else|for|while|import|from|export|async|await|def|in|true|false|null|None|True|False)\b)|(?<number>\b\d+(?:\.\d+)?\b)|(?<warn>\b(?:warn|warning|deprecated|skipped)\b)|(?<bad>\b(?:error|failed|failure|fatal|exception|fail)\b)|(?<good>\b(?:ok|pass|passed|success|done)\b)/gim;
+  let html = '', offset = 0;
+  for (const match of text.matchAll(tokens)) {
+    const kind = Object.keys(match.groups).find(key => match.groups[key] !== undefined);
+    html += escapeHtml(text.slice(offset, match.index)) +
+      '<span class="feedback-' + kind + '">' + escapeHtml(match[0]) + '</span>';
+    offset = match.index + match[0].length;
+  }
+  return html + escapeHtml(text.slice(offset));
+}
+
+// Keep each disclosure independent across chat redraws, without saving UI state to history.
+const expandedFeedback = new WeakSet();
+const feedbackMarker = /^\[TOOL_(RESULT|ERROR|BLOCKED|PARSE_ERROR)(?: (\w+))?(?: \((\w+)\))?\](?:\n| )?/;
+
+function toolRows(calls, feedback) {
+  const parts = feedback ? feedbackParts(feedback) : [];
+  // An attached file or a clipped web response may omit the full result.
+  // Use the call's own result first, matching repeated commands by position.
+  return Array.from({ length: Math.max(calls.length, parts.length) }, (_, index) => {
+    const part = parts[index] || '';
+    const marker = feedbackMarker.exec(part);
+    const [, type, name, savedStatus] = marker || [];
+    const tc = calls[index];
+    const call = tc?.call;
+    const tool = call?.tool || name;
+    const status = tc ? toolPhase(tc) : savedStatus;
+    const pending = status === 'pending';
+    const rejected = type === 'BLOCKED' || status === 'rejected';
+    let body = tc?.modelResult ?? (name === tool ? part.slice(marker?.[0].length || 0) : '');
+    if (!body && tc?.result) {
+      body = tc.result;
+      if (status === 'done') {
+        try {
+          body = formatToolResultForModel(tool, JSON.parse(tc.result));
+        } catch { /* Older results can be plain text or truncated JSON. */ }
+      }
+    }
+    if (pending) body = tc?.confirmReason || '';
+    const file = tool === 'read_file' && /^path: ([^\n]*)\n/.exec(body);
+    const exit = tool === 'run_command' && /^exitCode: (-?\d+)(?:\n|$)/.exec(body);
+    const path = file?.[1] || call?.path || call?.query || call?.url || '';
+    if (file) body = body.slice(file[0].length);
+    if (exit) body = body.slice(exit[0].length);
+    const failed = type === 'ERROR' || type === 'PARSE_ERROR' || status === 'error' || (exit && exit[1] !== '0');
+    const label = Object.hasOwn(feedbackLabels, tool) ? feedbackLabels[tool] : tool || '工具反馈';
+    return { tc, call, tool, label, path, body, status, pending, rejected, failed, exitCode: exit?.[1] };
+  });
+}
+
+function renderToolFeedback(bubble, owner, feedback, conv, offset = 0) {
+  bubble.classList.add('feedback');
+  const rows = toolRows(owner.toolCalls || [], feedback);
+  const counts = new Map();
+  for (const { label } of rows) counts.set(label, (counts.get(label) || 0) + 1);
+  const issues = rows.filter(row => row.rejected || row.failed).length;
+  const pending = rows.filter(row => row.pending).length;
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'feedback-toggle';
+  setBtnContent(toggle, 'wrench', '工具调用与结果');
+  const summary = document.createElement('span');
+  summary.className = 'feedback-counts';
+  summary.textContent = Array.from(counts, ([name, count]) => name + ' ×' + count).join(' · ');
+  toggle.append(summary);
+  if (pending) {
+    const note = document.createElement('span');
+    note.className = 'feedback-pending';
+    note.textContent = pending + ' 项待确认';
+    toggle.append(note);
+  }
+  if (issues) {
+    const alert = document.createElement('span');
+    alert.className = 'feedback-bad';
+    alert.textContent = issues + ' 项异常';
+    toggle.append(alert);
+  }
+  const content = document.createElement('div');
+  content.id = 'feedback-' + ensureMsgId(owner);
+  toggle.setAttribute('aria-controls', content.id);
+  bubble.append(toggle, content);
+  const cards = document.createElement('div');
+  content.append(cards);
+  function show(open) {
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.title = open ? '收起工具调用与结果' : '展开工具调用与结果';
+    content.hidden = !open;
+    if (open && !cards.childElementCount) renderFeedbackCards(cards, rows, conv, offset);
+  }
+  show(expandedFeedback.has(owner));
+  toggle.addEventListener('click', () => {
+    const open = content.hidden;
+    if (open) expandedFeedback.add(owner);
+    else expandedFeedback.delete(owner);
+    show(open);
+  });
+  return content;
+}
+
+function renderFeedbackCards(bubble, rows, conv, offset) {
+  rows.forEach(({ tc, call, tool, label, path, body, status, pending, rejected, failed, exitCode }, index) => {
+    const card = document.createElement('section');
+    const head = document.createElement('div');
+    head.className = 'feedback-head';
+    const title = document.createElement('strong');
+    title.textContent = tc ? (offset + index + 1) + '. ' + label : label;
+    title.title = tool || label;
+    head.append(title);
+    if (path) {
+      const filename = document.createElement('span');
+      filename.className = 'feedback-path';
+      const reference = call?.query || call?.url ? '' : fileReference(path);
+      if (reference) filename.innerHTML = reference;
+      else filename.textContent = path;
+      head.append(filename);
+    }
+    if (Number.isFinite(tc?.elapsedMs)) {
+      const elapsed = document.createElement('span');
+      elapsed.className = 'step-duration';
+      elapsed.textContent = durationLabel(tc.elapsedMs);
+      head.append(elapsed);
+    }
+    const badge = document.createElement(pending && tc ? 'button' : 'span');
+    badge.className = 'tool-status-badge ' + (pending ? 'pending' : failed || rejected ? 'error' : 'ok');
+    badge.textContent = pending ? '去确认' : rejected ? '已拒绝' : failed ? '失败' : '已完成';
+    if (status === 'running' || status === 'queued') {
+      badge.className = 'tool-status-badge running';
+      badge.textContent = status === 'running' ? '执行中' : '排队中';
+    }
+    if (exitCode != null) badge.textContent = '退出码 ' + exitCode;
+    if (pending && tc) badge.addEventListener('click', () => locateToolCard(conv, tc));
+    head.append(badge);
+    card.append(head);
+    if (tool === 'run_command' && call?.command) {
+      const line = document.createElement('div');
+      line.className = 'terminal-line';
+      const command = document.createElement('span');
+      command.innerHTML = shellHtml(call.command);
+      line.append(command);
+      card.append(line);
+    }
+    if (body) {
+      const pre = document.createElement('pre');
+      pre.innerHTML = highlightFeedback(body, tool, path);
+      card.append(pre);
+    }
+    bubble.append(card);
+  });
 }
 
 function isToolFeedbackMsg(m) {
@@ -1767,7 +2283,8 @@ function buildToolFeedback(parts, isWebProvider) {
   if (isWebProvider && feedback.length > WEB_FEEDBACK_CAP) {
     feedback = feedback.slice(0, WEB_FEEDBACK_CAP) + '\n\n... [网页端单次输入限制，已截断至前 8000 字符]';
   }
-  return feedback;
+  // Store boundaries separately so file contents cannot introduce extra cards.
+  return { role: 'user', content: feedback, kind: 'tool_result', partLengths: parts.map(part => part.length) };
 }
 
 function normalizeThreadUrl(url) {
@@ -1996,12 +2513,10 @@ async function handleSend(overridePrompt = null, overrideProvider = null) {
     text = '请查看附件文件。';
   }
 
-  if (text.startsWith('/') && state.projectCommands.length > 0) {
-    const [cmdToken, ...rest] = text.slice(1).split(/\s+/);
-    const matched = state.projectCommands.find((c) => c.name === cmdToken);
-    if (matched) {
-      text = `【项目命令 /${matched.name}】\n${matched.content}${rest.length ? `\n\n【附加参数】\n${rest.join(' ')}` : ''}`;
-    }
+  const matched = matchProjectCommand(text);
+  if (matched) {
+    const rest = text.split(/\s+/).slice(1);
+    text = `【项目命令 /${matched.name}】\n${matched.content}${rest.length ? `\n\n【附加参数】\n${rest.join(' ')}` : ''}`;
   }
 
   let displayText = text;
@@ -2033,7 +2548,7 @@ async function handleSend(overridePrompt = null, overrideProvider = null) {
     };
     setFollowBottom(true);
     els.promptInput.value = '';
-    els.promptInput.style.height = 'auto';
+    updatePrompt();
   }
 
   const userMsg = { role: 'user', content: displayText };
@@ -2066,7 +2581,7 @@ async function retryWithProvider(assistantMsgIndex, providerId) {
 
   let userText = '';
   for (let i = assistantMsgIndex - 1; i >= 0; i--) {
-    if (conv.messages[i].role === 'user') {
+    if (conv.messages[i].role === 'user' && !isToolFeedbackMsg(conv.messages[i])) {
       userText = conv.messages[i].content;
       break;
     }
@@ -2107,6 +2622,7 @@ async function executeAssistantTurn(conv, userText, selectedMode, attachedFiles 
     routeReason,
     streaming: true
   };
+  startWork(assistantMsg);
   conv.messages.push(assistantMsg);
 
   setGenerating(true);
@@ -2306,6 +2822,7 @@ async function executeAssistantTurn(conv, userText, selectedMode, attachedFiles 
       assistantMsg.needsUserAction = Boolean(err.needsUserAction);
     }
   } finally {
+    endWork(assistantMsg);
     try {
       const wantTools =
         !wasAborted &&
@@ -2333,6 +2850,7 @@ async function executeAssistantTurn(conv, userText, selectedMode, attachedFiles 
             }));
           } else {
             assistantMsg.toolCalls = calls.map((c) => ({ call: c, status: 'pending', result: '' }));
+            assistantMsg.toolCalls.forEach(tc => queuedTools.add(tc));
             continueTools = true;
             await saveStorage();
             renderMessages();
@@ -2358,6 +2876,7 @@ async function executeAssistantTurn(conv, userText, selectedMode, attachedFiles 
         }
       }
     } catch (finalErr) {
+      assistantMsg.toolCalls?.forEach(tc => queuedTools.delete(tc));
       console.error('[AI Router Hub] 工具处理或保存失败', finalErr);
       continueTools = false;
     }
@@ -2420,6 +2939,7 @@ async function processAutoTools(conv, assistantMsg) {
   const WEB_TURN_BUDGET = 24000;
 
   for (const tc of assistantMsg.toolCalls) {
+    queuedTools.delete(tc);
     if (state.stopRequested) {
       allResolved = false;
       break;
@@ -2476,11 +2996,13 @@ async function processAutoTools(conv, assistantMsg) {
       await prepareDiffSnapshot(tc);
     }
     if (canAutoRun) {
+      startWork(tc);
       try {
+        renderMessages();
         const res = await executeAnyTool(tc.call);
         markToolEffects(conv, tc.call, res);
         tc.status = 'done';
-        tc.result = clipText(JSON.stringify(res, null, 2), TOOL_RESULT_STORE_CAP, '... [结果过长，界面仅保留前 20000 字符]');
+        tc.result = storedToolResult(tc.call.tool, res);
         tc.modelResult = formatToolResultForModel(tc.call.tool, res);
         if (isWebTool) webBudgetUsed += tc.modelResult.length;
         if (isWebProvider && tc.call.tool === 'read_file' && typeof res.content === 'string') {
@@ -2495,6 +3017,8 @@ async function processAutoTools(conv, assistantMsg) {
         tc.result = err.message;
         tc.modelResult = defangToolTags(err.message);
         resultsForModel.push(`[TOOL_ERROR ${tc.call.tool}]\n${tc.modelResult}`);
+      } finally {
+        endWork(tc);
       }
       if (!isReadOnly) {
         await logToolExecution(assistantMsg.providerId, tc.call, tc.status);
@@ -2504,6 +3028,7 @@ async function processAutoTools(conv, assistantMsg) {
     }
   }
 
+  assistantMsg.toolCalls.forEach(tc => queuedTools.delete(tc));
   await saveStorage();
   if (!allResolved) {
     // 有待确认工具：自动打开工具栏并切回列表，让确认卡片直接出现
@@ -2514,8 +3039,8 @@ async function processAutoTools(conv, assistantMsg) {
 
   if (allResolved && resultsForModel.length > 0 && !state.stopRequested) {
     const feedback = buildToolFeedback(resultsForModel, isWebProvider);
-    conv.messages.push({ role: 'user', content: feedback, kind: 'tool_result' });
-    await executeAssistantTurn(conv, feedback, assistantMsg.providerId, toolFiles);
+    conv.messages.push(feedback);
+    await executeAssistantTurn(conv, feedback.content, assistantMsg.providerId, toolFiles);
     return;
   }
 
@@ -2535,18 +3060,22 @@ async function handleToolDecision(conv, assistantMsg, tcIdx, approved) {
       tc.result = '用户拒绝执行此操作。';
       tc.modelResult = tc.result;
     } else {
+      startWork(tc);
       try {
+        renderMessages();
         await prepareDiffSnapshot(tc);
         // 用户在卡片上点了允许：带 confirmed，host 才放行受保护路径（LOG.md 仍一律拒绝）
         const res = await executeAnyTool(tc.call, { confirmed: true });
         markToolEffects(conv, tc.call, res);
         tc.status = 'done';
-        tc.result = clipText(JSON.stringify(res, null, 2), TOOL_RESULT_STORE_CAP, '... [结果过长，界面仅保留前 20000 字符]');
+        tc.result = storedToolResult(tc.call.tool, res);
         tc.modelResult = formatToolResultForModel(tc.call.tool, res);
       } catch (err) {
         tc.status = 'error';
         tc.result = err.message;
         tc.modelResult = defangToolTags(err.message);
+      } finally {
+        endWork(tc);
       }
     }
     if (!WEB_TOOLS.has(tc.call.tool)) {
@@ -2565,8 +3094,8 @@ async function handleToolDecision(conv, assistantMsg, tcIdx, approved) {
         ),
         isWebProvider
       );
-      conv.messages.push({ role: 'user', content: feedback, kind: 'tool_result' });
-      await executeAssistantTurn(conv, feedback, assistantMsg.providerId);
+      conv.messages.push(feedback);
+      await executeAssistantTurn(conv, feedback.content, assistantMsg.providerId);
     }
   } finally {
     state.isToolRunning = false;
@@ -2616,6 +3145,7 @@ function parseRuleList(str, fallback) {
 }
 
 async function saveSettings() {
+  const previousMode = state.settings.bridge?.mode;
   state.settings = {
     deepseek: {
       apiKey: els.deepseekKey.value.trim(),
@@ -2653,12 +3183,99 @@ async function saveSettings() {
     }
   };
   await saveStorage();
+  if (state.settings.bridge?.mode !== previousMode) await loadProjectRules();
   updateModelSelectLabels();
   renderStatusPills();
   els.settingsModal.classList.add('hidden');
 }
 
+function bindWindowMode() {
+  const button = document.getElementById('windowModeBtn');
+  const fullscreen = document.getElementById('fullscreenBtn');
+  if (!chrome.windows || !chrome.tabs) {
+    button.classList.add('hidden');
+    return;
+  }
+  const syncFullscreen = () => {
+    const active = Boolean(document.fullscreenElement);
+    fullscreen.title = active ? '退出全屏（Esc）' : '进入全屏';
+    fullscreen.setAttribute('aria-label', fullscreen.title);
+    fullscreen.innerHTML = iconSvg(active ? 'exit-fullscreen' : 'fullscreen');
+  };
+  document.addEventListener('fullscreenchange', syncFullscreen);
+  fullscreen.addEventListener('click', async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch (error) {
+      alert(`无法切换全屏：${error.message}`);
+    }
+  });
+  const refresh = async () => {
+    const current = await chrome.windows.getCurrent();
+    const popup = current.type === 'popup';
+    fullscreen.classList.toggle('hidden', !popup);
+    syncFullscreen();
+    setBtnContent(button, popup ? 'browser' : 'popup', popup ? '返回浏览器窗口' : '小窗打开');
+    button.title = popup ? '将当前对话移到普通浏览器窗口' : '将当前对话移到独立小窗，隐藏浏览器地址栏和标签栏';
+  };
+  refresh().catch(console.warn);
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      // 移动现有标签页，保留未发送的内容、附件及正在生成的回复。
+      const tab = await chrome.tabs.getCurrent();
+      const current = await chrome.windows.get(tab.windowId);
+      if (current.type === 'popup') {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        await chrome.windows.create({ tabId: tab.id, type: 'normal', focused: true });
+      } else {
+        await chrome.windows.create({
+          tabId: tab.id, type: 'popup', focused: true,
+          width: Math.min(600, screen.availWidth),
+          height: Math.min(780, screen.availHeight)
+        });
+      }
+      if (narrowWindow.matches) setSidebarOpen(false);
+      await refresh();
+      els.promptInput.focus();
+    } catch (error) {
+      alert(`无法切换窗口：${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function bindComposerOptions() {
+  const button = document.getElementById('toggleOptionsBtn');
+  const options = document.getElementById('composerOptions');
+  const key = 'hubComposerOptionsOpen';
+  function showOptions(open) {
+    options.classList.toggle('hidden', !open);
+    button.setAttribute('aria-expanded', String(open));
+    button.title = (open ? '收起' : '展开') + '模型、风格和工作区';
+    button.setAttribute('aria-label', button.title);
+    if (shouldAutoScroll()) scrollChatToBottom();
+    updateBackToLatestBtn();
+  }
+  showOptions(localStorage.getItem(key) !== '0');
+  button.addEventListener('click', () => {
+    const open = options.classList.contains('hidden');
+    showOptions(open);
+    localStorage.setItem(key, open ? '1' : '0');
+  });
+}
+
 function bindEvents() {
+  bindComposerOptions();
+  bindWindowMode();
+  els.messagesContainer.addEventListener('click', event => {
+    const ref = event.target.closest('button.file-ref');
+    if (!ref) return;
+    const path = ref.textContent.replace(/(?::\d+){1,2}$/, '');
+    openFilePreview(path);
+  });
   setupBackToLatest();
   chrome.runtime.onMessage.addListener((msg) => {
     handleHubStream(msg);
@@ -2669,6 +3286,7 @@ function bindEvents() {
   });
 
   els.newChatBtn.addEventListener('click', async () => {
+    if (narrowWindow.matches) setSidebarOpen(false);
     finishSendAnim();
     setFollowBottom(true);
     createNewConversation();
@@ -2714,6 +3332,10 @@ function bindEvents() {
   applySidebarOpen();
   els.previewBackBtn.addEventListener('click', closeFilePreview);
   els.hideSidebarBtn.addEventListener('click', () => setSidebarOpen(false));
+  narrowWindow.addEventListener('change', () => {
+    state.sidebarOpen = !narrowWindow.matches && localStorage.getItem('hubSidebarOpen') !== '0';
+    applySidebarOpen();
+  });
   els.showSidebarBtn.addEventListener('click', () => setSidebarOpen(true));
   els.toggleToolPanelBtn.addEventListener('click', () => setToolPanelOpen(!state.toolPanelOpen));
   els.closeToolPanelBtn.addEventListener('click', () => setToolPanelOpen(false));
@@ -2792,20 +3414,20 @@ function bindEvents() {
   });
 
   els.promptInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       handleSend();
     }
   });
 
-  els.promptInput.addEventListener('input', () => {
-    els.promptInput.style.height = 'auto';
-    els.promptInput.style.height = `${Math.min(els.promptInput.scrollHeight, 200)}px`;
-  });
+  els.promptInput.addEventListener('input', updatePrompt);
+  els.promptInput.addEventListener('scroll', syncMirror);
+  new ResizeObserver(syncMirror).observe(els.promptInput);
 
   document.querySelectorAll('.quick-chip').forEach((btn) => {
     btn.addEventListener('click', () => {
       els.promptInput.value = btn.dataset.prompt || '';
+      updatePrompt();
       els.promptInput.focus();
     });
   });
