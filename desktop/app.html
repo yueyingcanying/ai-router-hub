@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; object-src 'none'; frame-src 'none'">
+  <title>AI Router Hub — 统一智能工作台</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <!-- Lucide 风格单色线性图标（16px，stroke=currentColor），功能按钮统一引用 -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-fullscreen" viewBox="0 0 24 24"><path d="M9 3H4a1 1 0 0 0-1 1v5m12-6h5a1 1 0 0 1 1 1v5M3 15v5a1 1 0 0 0 1 1h5m12-6v5a1 1 0 0 1-1 1h-5"/></symbol>
+      <symbol id="i-exit-fullscreen" viewBox="0 0 24 24"><path d="M9 3v6H3m18 0h-6V3M3 15h6v6m6 0v-6h6"/></symbol>
+      <symbol id="i-popup" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><rect x="11" y="11" width="7" height="6" rx="1"/><path d="M6 7h2"/></symbol>
+      <symbol id="i-browser" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M7 6.5h1"/></symbol>
+      <symbol id="i-panel-left-close" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></symbol>
+      <symbol id="i-panel-left-open" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m14 9 3 3-3 3"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+      <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></symbol>
+      <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></symbol>
+      <symbol id="i-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></symbol>
+      <symbol id="i-clipboard-list" viewBox="0 0 24 24"><rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+      <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></symbol>
+      <symbol id="i-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></symbol>
+      <symbol id="i-lightbulb" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></symbol>
+      <symbol id="i-pen-line" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+      <symbol id="i-file-text" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+      <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+      <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+      <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+      <symbol id="i-square" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="2"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+      <symbol id="i-layout-grid" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+      <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+      <symbol id="i-save" viewBox="0 0 24 24"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></symbol>
+    </defs>
+  </svg>
+  <div class="layout">
+    <!-- 左侧历史会话栏 -->
+    <aside class="sidebar" id="leftSidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-icon">◈</span>
+          <span>AI Router Hub</span>
+        </div>
+        <button id="hideSidebarBtn" class="btn-icon" title="隐藏左栏"><svg class="icon" aria-hidden="true"><use href="#i-panel-left-close"></use></svg></button>
+        <button id="newChatBtn" class="btn-primary btn-sm" title="新建对话"><svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>新对话</span></button>
+      </div>
+
+      <div class="history-list" id="historyList"></div>
+
+      <div class="sidebar-footer">
+        <label class="theme-picker">外观
+          <select id="themeSelect" aria-label="界面主题">
+            <option value="system">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </label>
+        <button id="windowModeBtn" class="btn-ghost btn-full" title="将当前对话移到独立小窗，隐藏浏览器地址栏和标签栏">
+          <svg class="icon" aria-hidden="true"><use href="#i-popup"></use></svg><span>小窗打开</span>
+        </button>
+        <button id="initTabsBtn" class="btn-ghost btn-full" title="在后台静默打开 GPT / Claude / Gemini / Grok 窗口">
+          <svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg><span>后台预热网页端</span>
+        </button>
+        <button id="openSettingsBtn" class="btn-ghost btn-full">
+          <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg><span>API、路由与谷歌账号设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="col-resizer" id="resizerLeft" title="拖动调整宽度"></div>
+
+    <!-- 主聊天区 -->
+    <main class="main">
+      <!-- 顶栏：侧栏入口和模型状态 -->
+      <header class="topbar">
+        <button id="showSidebarBtn" class="btn-secondary btn-sm hidden" title="显示左栏"><svg class="icon" aria-hidden="true"><use href="#i-panel-left-open"></use></svg><span>历史</span></button>
+        <div class="status-pills" id="statusPills">
+          <!-- 动态渲染 6 个模型的在线状态胶囊 -->
+        </div>
+        <button id="toggleToolPanelBtn" class="btn-secondary btn-sm" title="显示/隐藏右侧工具调用栏">
+          <svg class="icon" aria-hidden="true"><use href="#i-wrench"></use></svg><span>工具栏</span>
+        </button>
+        <button id="fullscreenBtn" class="btn-icon hidden" title="进入全屏" aria-label="进入全屏">
+          <svg class="icon" aria-hidden="true"><use href="#i-fullscreen"></use></svg>
+        </button>
+      </header>
+
+      <!-- 消息流 -->
+      <section class="chat-scroll" id="chatScroll">
+        <div class="welcome" id="welcomeView">
+          <h1>今天想解决什么问题？</h1>
+          <p class="welcome-sub">选择一个任务开始，或直接在下方输入问题。</p>
+          <div class="quick-prompts">
+            <button class="quick-chip" data-prompt="帮我用 Python 写一个支持异步并发和指数退避重试的 HTTP 请求器，并解释关键设计。">
+              <svg class="icon" aria-hidden="true"><use href="#i-code"></use></svg><span>编写异步请求器</span>
+            </button>
+            <button class="quick-chip" data-prompt="从系统架构、并发一致性、成本三个维度，对比分析微服务与模块化单体的适用边界。">
+              <svg class="icon" aria-hidden="true"><use href="#i-lightbulb"></use></svg><span>对比架构方案</span>
+            </button>
+            <button class="quick-chip" data-prompt="请帮我润色一段年度工作总结，要求专业克制、重点突出量化成果与跨团队协作：">
+              <svg class="icon" aria-hidden="true"><use href="#i-pen-line"></use></svg><span>润色年度总结</span>
+            </button>
+            <button class="quick-chip" data-prompt="请总结以下长文档的核心论点、关键数据与潜在风险，并列出 3 条行动建议：">
+              <svg class="icon" aria-hidden="true"><use href="#i-file-text"></use></svg><span>提炼文档要点</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="messages" id="messagesContainer"></div>
+      </section>
+
+      <!-- 底部输入区 -->
+      <footer class="composer-wrap">
+        <div class="composer">
+          <div class="model-picker-wrap" id="composerOptions">
+            <label for="modelSelect" class="sr-only">选择模型</label>
+            <select id="modelSelect" aria-describedby="routeHint" class="model-select">
+              <option value="auto">Auto · 智能路由</option>
+              <optgroup label="直连开放 API（稳定快速）">
+                <option value="deepseek-api">DeepSeek · deepseek-v4.1-flash-1214</option>
+                <option value="qwen-api">通义千问 · qwen4-max</option>
+                <option value="minimax-api">MiniMax · MiniMax-M4</option>
+              </optgroup>
+              <optgroup label="网页端免费额度（后台窗口）">
+                <option value="claude-web">Claude (网页端)</option>
+                <option value="gpt-web">ChatGPT (网页端)</option>
+                <option value="gemini-web">Gemini (网页端)</option>
+                <option value="grok-web">Grok (网页端)</option>
+              </optgroup>
+            </select>
+            <select id="personaSelect" aria-label="回答风格" class="model-select" title="调整模型回答风格（类似 Claude 桌面端 / Claude Code 终端提示词）">
+              <option value="default">默认风格</option>
+              <option value="claude-desktop">Claude 桌面端风格</option>
+              <option value="claude-code">Claude Code 终端风格</option>
+              <option value="concise">极简直给</option>
+            </select>
+            <span id="routeHint" class="route-hint">将自动分析问题类型并分配最佳可用模型</span>
+            <button id="pickWorkspaceBtn" class="btn-secondary btn-sm" title="管理多个本地目录">
+              <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span>选择工作区</span>
+            </button>
+          </div>
+          <section id="workspacePanel" class="hidden" aria-label="已授权本地目录">
+            <div class="project-row"><strong>本地目录</strong>
+              <button type="button" id="addWorkspace" class="btn-secondary btn-sm">＋ 添加目录</button>
+              <span id="workspaceStatus" role="status"></span>
+            </div>
+            <div id="workspaceList"></div>
+          </section>
+          <section id="projectPanel" class="hidden" aria-label="Notion 项目">
+            <div class="project-row">
+              <label for="projectSelect">主项目</label>
+              <select class="model-select" id="projectSelect" aria-label="选择主项目及日志归属"></select>
+              <select class="model-select" id="addRelated" aria-label="添加只读关联项目" disabled></select>
+              <button type="button" id="projectRefresh" class="btn-secondary btn-sm">刷新摘要</button>
+              <button type="button" id="projectReload" class="btn-secondary btn-sm">更新列表</button>
+            </div>
+            <div class="project-row" id="relatedProjects"></div>
+            <details id="projectDetails">
+              <summary id="projectStatus" aria-live="polite">请选择项目</summary>
+              <pre id="projectPreview"></pre>
+            </details>
+          </section>
+          <input type="file" id="filePickerInput" multiple class="hidden" />
+          <div id="attachedFilesBar" class="attached-files hidden"></div>
+          <div class="prompt-editor">
+            <div id="promptMirror" aria-hidden="true"></div>
+            <textarea id="promptInput"
+              rows="1"
+              aria-label="输入消息" placeholder="提问，或粘贴截图、拖入文件…"
+            ></textarea>
+          </div>
+          <div class="composer-tools">
+            <button id="attachFileBtn" class="btn-secondary btn-sm" title="直接选取本地文件附带到本次提问中"><svg class="icon" aria-hidden="true"><use href="#i-paperclip"></use></svg><span class="sr-only">选文件</span></button>
+            <label class="agent-toggle" title="开启后，模型可读写你授权的本地工作区文件并执行命令">
+              <input type="checkbox" id="agentModeToggle" />
+              <span class="toggle-label"><svg class="icon" aria-hidden="true"><use href="#i-bot"></use></svg><span>Agent</span></span>
+            </label>
+            <label class="agent-toggle" title="分享所选项目摘要、目录和未汇总记录。仅允许追加每日日志。">
+              <input type="checkbox" id="notionToggle" />
+              <span class="toggle-label">Notion</span>
+            </label>
+            <label class="agent-toggle" title="先只读调研并输出修改计划，等你批准后再动手改文件">
+              <input type="checkbox" id="planModeToggle" />
+              <span class="toggle-label"><svg class="icon" aria-hidden="true"><use href="#i-clipboard-list"></use></svg><span>Plan</span></span>
+            </label>
+            <label class="agent-toggle" title="开启后，API 模型可联网搜索并抓取网页（Agent/Plan 模式下 API 模型默认可用；网页端模型用站点自带搜索）">
+              <input type="checkbox" id="webModeToggle" />
+              <span class="toggle-label"><svg class="icon" aria-hidden="true"><use href="#i-globe"></use></svg><span>联网</span></span>
+            </label>
+            <label class="agent-toggle persistent-toggle" title="从下一次发送起自动执行所有终端命令（可影响工作区外）和文件增删改。所有会话共用，仅在可信任务中开启。Plan 仍只读。">
+              <input type="checkbox" id="persistentModeToggle" />
+              <span class="toggle-label"><span aria-hidden="true">∞</span> Persistent</span>
+            </label>
+          </div>
+          <div class="composer-actions">
+            <button id="toggleOptionsBtn" class="btn-icon" aria-controls="composerOptions workspacePanel projectPanel" aria-expanded="true" aria-label="收起模型、风格、本地目录和 Notion 项目" title="收起模型、风格、本地目录和 Notion 项目">
+              <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg>
+            </button>
+            <button id="sendBtn" class="btn-send" title="发送 / 停止"><svg class="icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg><span>发送</span></button>
+          </div>
+        </div>
+        <div id="webDisclaimer" class="web-disclaimer" hidden></div>
+        <div class="composer-foot">
+          <span>Enter 发送 · Shift + Enter 换行</span>
+<span><button class="action-link" id="backup" title="本机加密备份包含配置和会话，不含附件原件">加密备份</button> · <button class="action-link" id="restore">导入数据</button></span>
+        </div>
+      </footer>
+    </main>
+
+    <div class="col-resizer hidden" id="resizerRight" title="拖动调整宽度"></div>
+
+    <!-- 右侧工具调用栏：可隐藏/保持展开 -->
+    <aside class="tool-panel hidden" id="toolPanel">
+      <div class="tool-panel-header">
+        <span class="tool-panel-title"><svg class="icon" aria-hidden="true"><use href="#i-wrench"></use></svg><span>工具调用</span></span>
+        <button id="closeToolPanelBtn" class="btn-icon" title="隐藏工具栏"><svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg></button>
+      </div>
+      <div class="tool-panel-list" id="toolPanelList"></div>
+      <div class="tool-panel-preview hidden" id="toolPanelPreview">
+        <div class="preview-bar">
+          <button id="previewBackBtn" class="btn-secondary btn-sm"><svg class="icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg><span>返回工具列表</span></button>
+          <span class="preview-path" id="previewPath"></span>
+        </div>
+        <pre class="preview-body" id="previewBody"></pre>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>设置：开放 API、Auto 路由权重与谷歌账号</h2>
+        <button id="closeSettingsBtn" class="btn-icon" title="关闭设置"><svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-section">
+          <h3>1. 国内直连开放 API（DeepSeek / 通义千问 / MiniMax）</h3>
+          <div class="form-grid">
+            <div class="form-card">
+              <div class="form-card-title">DeepSeek API</div>
+              <label>API Key
+                <input type="password" id="deepseekKey" placeholder="sk-..." />
+              </label>
+              <label>Base URL
+                <input type="text" id="deepseekBase" />
+              </label>
+              <label>模型 ID
+                <input type="text" id="deepseekModel" />
+              </label>
+            </div>
+            <div class="form-card">
+              <div class="form-card-title">通义千问 Qwen API（兼容 OpenAI）</div>
+              <label>API Key
+                <input type="password" id="qwenKey" placeholder="sk-..." />
+              </label>
+              <label>Base URL
+                <input type="text" id="qwenBase" />
+              </label>
+              <label>模型 ID
+                <input type="text" id="qwenModel" list="visionModels" /><datalist id="visionModels"><option value="qwen-vl-plus"><option value="qwen-vl-max"><option value="qwen3-vl-plus"><option value="qwen3-vl-flash"></datalist><small>图片需使用兼容视觉接口，如 qwen-vl-plus。请确认服务地址与模型权限。</small>
+              </label>
+            </div>
+            <div class="form-card">
+              <div class="form-card-title">MiniMax API（千问 MaaS 按量付费）</div>
+              <label>API Key
+                <input type="password" id="minimaxKey" placeholder="sk-..." />
+              </label>
+              <label>Base URL
+                <input type="text" id="minimaxBase" />
+              </label>
+              <label>模型 ID
+                <input type="text" id="minimaxModel" />
+              </label>
+            </div>
+
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>2. 谷歌账号与网页端登录态切换</h3>
+          <p class="hint-text">
+            首次使用请分别登录各平台。登录状态独立于外部浏览器，关闭模型窗口后可重新打开。
+            点击左侧模型状态可以查看对应网页。
+          </p>
+          <div class="account-actions">
+            <button id="openAllTabsBtn" class="btn-secondary btn-sm"><svg class="icon" aria-hidden="true"><use href="#i-layout-grid"></use></svg><span>打开/查看 GPT·Claude·Gemini·Grok 窗口</span></button>
+            <button id="reloadAllTabsBtn" class="btn-secondary btn-sm"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>刷新全部网页端窗口</span></button>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>3. Auto 智能路由优先级（逗号分隔，排在前面的优先）</h3>
+          <p class="hint-text">可用标识：<code>claude-web</code>, <code>gpt-web</code>, <code>gemini-web</code>, <code>grok-web</code>, <code>deepseek-api</code>, <code>qwen-api</code>, <code>minimax-api</code></p>
+          <div class="route-rules-grid">
+            <label>💻 代码与工程 (coding)
+              <input type="text" id="ruleCoding" />
+            </label>
+            <label>🧠 深度推理与数学 (reasoning)
+              <input type="text" id="ruleReasoning" />
+            </label>
+            <label>📄 长文本与资料总结 (long_context)
+              <input type="text" id="ruleLong" />
+            </label>
+            <label>✍️ 中文写作与润色 (chinese_writing)
+              <input type="text" id="ruleChinese" />
+            </label>
+            <label>💬 日常通用 (general)
+              <input type="text" id="ruleGeneral" />
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>4. 本地工作区桥接（客户端内置）</h3>
+          <p class="hint-text">
+            已内置 Python 本地服务。选择工作区即可使用。
+            <code hidden id="nativeInstallCmd"></code>
+          </p>
+          <div class="account-actions" style="margin-bottom: 12px; align-items: center;">
+            <button style="display:none" id="copyInstallCmdBtn" class="btn-secondary btn-sm"><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>复制安装命令</span></button>
+            <button id="testBridgeBtn" class="btn-secondary btn-sm"><svg class="icon" aria-hidden="true"><use href="#i-activity"></use></svg><span>测试连接</span></button>
+            <span id="bridgeTestResult" class="hint-text" style="margin: 0;"></span>
+          </div>
+          <p class="hint-text">默认仅自动执行常见只读命令。Persistent 开启后自动确认文件增删改和所有终端命令，包括复用 CMD 会话。命令可影响工作区外的文件。</p>
+          <details>
+            <summary class="hint-text" style="cursor: pointer;">高级：自定义附加系统提示词 / 改用本地 HTTP Bridge 模式</summary>
+            <label style="margin-top: 8px;">附加系统提示词（会追加在所选风格预设之后，留空则仅用预设）
+              <textarea id="customSystemPrompt" rows="3" placeholder="例如：始终用中文回答；代码注释保持英文..."></textarea>
+            </label>
+            <div class="form-grid" style="margin-top: 8px;">
+              <label>连接模式
+                <select id="bridgeMode" class="model-select">
+                  <option value="native">内置服务（推荐，自动拉起）</option>
+                  <option value="http">HTTP Bridge（手动运行 bridge.py）</option>
+                </select>
+              </label>
+              <label>Bridge 服务地址
+                <input type="text" id="bridgeUrl" placeholder="http://127.0.0.1:18765" />
+              </label>
+              <label>访问 Token
+                <input type="password" id="bridgeToken" placeholder="HTTP 模式填写" />
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <div class="settings-section">
+          <h3>5. 联网搜索（web_search / fetch_url）</h3>
+          <p class="hint-text">
+            搜索请求从客户端直接发出，继承系统 的代理设置。挂代理时选「代理优先」（DuckDuckGo 在前），不挂代理选「直连优先」（Bing 国内版在前、不用 DuckDuckGo），拿不准就「自动」。填了 Tavily Key 时优先走 Tavily（免费档每月 1000 次基础搜索，注册地址 app.tavily.com）。
+          </p>
+          <div class="form-grid">
+            <label>搜索源顺序
+              <select id="webSourceMode" class="model-select">
+                <option value="auto">自动（Bing → DuckDuckGo）</option>
+                <option value="proxy">代理优先（DuckDuckGo → Bing）</option>
+                <option value="direct">直连优先（只用 Bing 国内版）</option>
+              </select>
+            </label>
+            <label>Tavily API Key（可选）
+              <input type="password" id="tavilyKey" placeholder="tvly-...（留空则用免费搜索源）" />
+            </label>
+          </div>
+        </div>
+        <div class="settings-section">
+          <h3>6. Notion 任务与进度</h3>
+          <p class="hint-text">每行一个项目首页链接。留空则从集成可访问的页面中选择。给集成授予读取内容权限，在页面中添加连接。追加每日日志还需插入内容权限。链接保存在本机。默认使用 Windows DPAPI 加密令牌，保存在本机加密数据库中。</p>
+          <label>项目首页链接（可选）<textarea id="notionPages" rows="3" placeholder="https://www.notion.so/…"></textarea></label>
+          <label>内部集成令牌 <input type="password" autocomplete="off" id="notionToken" placeholder="粘贴令牌，保存后自动解锁" /></label>
+          <label class="inline-check"><input type="checkbox" id="rememberNotion" checked /> 在此设备加密保存新令牌（需 Windows 本地桥接）</label>
+          <p class="hint-text" id="notionVaultStatus" role="status"></p>
+          <button type="button" class="btn-secondary btn-sm hidden" id="forgetNotion">忘记令牌</button>
+          <p class="hint-text">选择时在本地扫描所选项目及其子页。提问时向所选模型分享摘要和目录，模型可按需读取目录内页面。读取片段会进入会话历史。提问前核对未勾选的日志。日志只追加到主项目的直属子页「10｜AI 每日工作日志」。API 模型自动追加，网页模型需确认。小洞汇总后勾选。没有专用日志页或启用 Plan 时只读。</p>
+          <button type="button" class="btn-secondary btn-sm" id="previewNotion">测试连接并预览项目列表</button>
+          <pre id="notionPreview" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto" aria-live="polite"></pre>
+        </div>
+        <div class="settings-section">
+          <h3>7. 操作日志</h3>
+          <p class="hint-text">仅保存在本机加密数据库中，保留最近 1000 条本地文件变更及命令执行记录。新日志不保存命令参数和文件正文。</p>
+          <p id="operationWarning" role="status"></p>
+          <details id="operationHistory">
+            <summary>查看操作记录（最新在前）</summary>
+            <pre id="operationList" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto"></pre>
+          </details>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="saveSettingsBtn" class="btn-primary"><svg class="icon" aria-hidden="true"><use href="#i-save"></use></svg><span>保存设置</span></button>
+      </div>
+    </div>
+  </div>
+
+  <script src="desktop.js"></script><script type="module" src="app.js"></script>
+</body>
+</html>

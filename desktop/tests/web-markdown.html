@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../app.css">
+<article id="source">
+  <div class="markdown"><p>已完成<strong>检查</strong>。</p>
+    <ul><li><strong>C:\MuseShare\ai-router-hub</strong>
+      <ul><li>AI-Project-Lab/<ul><li>README.md</li></ul></li>
+      <li>.ai-router/<ul><li>STATE.md</li><li>LOG.md</li></ul></li></ul>
+    </li></ul>
+    <div>
+      <div><svg width="12" height="12"></svg>C:\workspace</div>
+      <div style="padding-left:24px"><svg width="12" height="12"></svg>src/</div>
+      <div style="padding-left:48px"><svg width="12" height="12"></svg>main.js</div>
+    </div>
+  </div>
+  <div class="markdown">
+    <h2>测试结果</h2>
+    <table><thead><tr><th>功能</th><th>状态</th></tr></thead>
+      <tbody><tr><td>执行本地命令</td><td>✓ 成功</td></tr>
+      <tr><td>读 | 写</td><td>待测试</td></tr></tbody>
+    </table>
+    <pre><button>复制</button><code class="language-js">if (ok) {
+  log('&lt;test&gt;');
+}</code></pre>
+    <div hidden>隐藏内容</div><p>下一段</p>
+  </div>
+</article>
+<div class="msg-bubble" id="result"></div>
+<script src="../adapters/common.js"></script>
+<script type="module">
+  import { renderMarkdownLite } from '../markdown.js';
+  const source = document.getElementById('source');
+  const result = document.getElementById('result');
+  const md = window.__AI_ROUTER_COMMON__.replyMarkdown(source);
+  result.innerHTML = renderMarkdownLite(md);
+  source.hidden = true;
+  const checks = [
+    result.querySelector('strong')?.textContent === '检查',
+    result.querySelector('.file-tree')?.querySelectorAll(':scope ul ul li').length === 3,
+    result.querySelectorAll('.file-tree')[1]?.querySelector(':scope ul ul li')?.textContent === 'main.js',
+    result.querySelector('h2')?.textContent === '测试结果',
+    result.querySelectorAll('tbody td').length === 4,
+    result.querySelector('td.table-success')?.textContent === '✓ 成功',
+    result.querySelector('tbody tr:last-child td')?.textContent === '读 | 写',
+    result.querySelector('pre code')?.textContent === source.querySelector('pre code').textContent,
+    !result.textContent.includes('隐藏内容'),
+    result.textContent.endsWith('下一段')
+  ];
+  document.title = checks.every(Boolean) ? 'PASS' : 'FAIL ' + checks.join(',');
+</script>

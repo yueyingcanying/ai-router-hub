@@ -1,0 +1,64 @@
+{
+  "name": "ai-router-desktop",
+  "version": "2.0.0-alpha.3",
+  "description": "AI Router Hub Windows 桌面工作台",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "node prepare.cjs && electron .",
+    "test": "node --test tests/*.test.mjs",
+    "dist": "node vendor.cjs && node prepare.cjs && electron-builder --win nsis portable --x64",
+    "postinstall": "node vendor.cjs",
+    "typecheck": "tsc --allowJs --checkJs --noEmit --skipLibCheck --target esnext --module esnext --moduleResolution bundler attachment-types.d.ts attachments.js multimodal.js vault.cjs extract.js api-client.js"
+  },
+  "keywords": [],
+  "type": "module",
+  "devDependencies": {
+    "electron": "^41.10.7",
+    "electron-builder": "^26.18.0",
+    "fflate": "0.8.2",
+    "pdfjs-dist": "5.4.624",
+    "typescript": "5.9.3"
+  },
+  "author": "AI Router Hub",
+  "build": {
+    "appId": "local.airouter.hub",
+    "productName": "AI Router Hub",
+    "electronDist": "node_modules/electron/dist",
+    "files": [
+      "*.js",
+      "hub.ico",
+      "*.html",
+      "*.css",
+      "main.cjs",
+      "provider.cjs",
+      "preload.cjs",
+      "vendor/**/*",
+      "vault.cjs"
+    ],
+    "extraResources": [
+      {
+        "from": "bridge",
+        "to": "bridge",
+        "filter": [
+          "*.py"
+        ]
+      },
+      {
+        "from": "runtime",
+        "to": "runtime"
+      }
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "icon": "hub.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "directories": {
+      "output": "release/alpha.3"
+    },
+    "compression": "normal"
+  }
+}

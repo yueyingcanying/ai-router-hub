@@ -1,0 +1,16 @@
+(async()=>{
+ if(location.protocol!=='chrome-extension:' || !location.pathname.endsWith('/app.html') || !document.title.includes('AI Router Hub'))throw Error('请在旧扩展工作台页面运行')
+ const {conversations=[],activeConvId,settings={}}=await chrome.storage.local.get(['conversations','activeConvId','settings'])
+ const {persona,notionPages,customSystemPrompt,routeRules}=settings
+ const config={persona,notionPages,customSystemPrompt,routeRules}
+ for(const id of ['deepseek','qwen','minimax']){
+   const {model,baseUrl}=settings[id]||{}
+   config[id]={model,baseUrl}
+ }
+ const blob=new Blob([JSON.stringify({conversations,activeConvId,settings:config})],{type:'application/json'})
+ const link=document.createElement('a')
+ link.href=URL.createObjectURL(blob)
+ link.download='AI-Router-Hub-history.json'
+ link.click()
+ setTimeout(()=>URL.revokeObjectURL(link.href),60000)
+})()
