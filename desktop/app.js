@@ -2472,6 +2472,7 @@ async function buildAgentBlocks(conv, providerId, opts = {}) {
 }
 
 async function handleSend(overridePrompt = null, overrideProvider = null) {
+  if (state.isUpdating) return;
   if (state.isGenerating) {
     await stopGeneration();
     return;
@@ -2578,6 +2579,7 @@ async function handleSend(overridePrompt = null, overrideProvider = null) {
 }
 
 async function retryWithProvider(assistantMsgIndex, providerId) {
+  if (state.isUpdating) return;
   if (state.isGenerating || (els.notionToggle.checked && !picker.ready())) return;
   state.stopRequested = false;
   const conv = getActiveConv();
@@ -3532,6 +3534,17 @@ function bindEvents() {
   });
 }
 
+const updateBtn=document.getElementById('checkUpdate');
+updateBtn.onclick=async()=>{
+ if(state.isGenerating||state.isToolRunning||state.isUpdating)return alert('请先结束当前任务，再检查更新。');
+ state.isUpdating=true;updateBtn.disabled=true;updateBtn.textContent='检查/下载中…';
+ try {
+   await saveStorage();
+   const result=await desktop.checkUpdate();
+   if(result?.status==='busy')alert('已下载，请结束当前任务后从下载文件夹安装。');
+ }catch(e){alert('更新未完成：'+e.message)}
+ finally{state.isUpdating=false;updateBtn.disabled=false;updateBtn.textContent='检查更新'}
+};
 document.getElementById('backup').onclick=async()=>{
  if(!confirm('备份将包含加密的会话与配置（含密钥），附件仅保留索引。请妥善保管备份及原文件。继续吗？'))return;
  try {await saveStorage();await desktop.archive('save')}catch(e){alert(e.message)}

@@ -94,6 +94,36 @@ function trusted(name,fn){ipc.handle(name,(e,...args)=>{
  return fn(...args)
 })}
 trusted('storage',store)
+
+let updateBusy=false;
+trusted('check-update',async()=>{
+ if(updateBusy)throw Error('更新检查正在进行');
+ updateBusy=true;
+ try{
+  const updater=require('./updater.cjs'), shell=require('electron').shell;
+  const current=app.getVersion(), update=await updater.fetchReleases(current);
+  if(!update){await dialog.showMessageBox(hub,{type:'info',title:'检查更新',message:'当前版本 '+current+' 已是可用最新版本。'});return {status:'current'};}
+  if(!update.assets.length){await dialog.showMessageBox(hub,{type:'warning',title:'检查更新',message:'发现 '+update.version.text+'，但发布包缺少完整 SHA256 或有效资源。请稍后再试。'});return {status:'unavailable'};}
+  const choices=update.assets.slice().sort((a,b)=>Number(b.kind===(process.env.PORTABLE_EXECUTABLE_FILE?'portable':'setup'))-Number(a.kind===(process.env.PORTABLE_EXECUTABLE_FILE?'portable':'setup')));
+  const {response}=await dialog.showMessageBox(hub,{type:'info',title:'发现新版本',message:'AI Router Hub '+update.version.text,detail:'当前 '+current+'。只从官方 GitHub 发布下载；下载后检查 SHA256。当前发布版可能未签名。',buttons:[...choices.map(a=>(a.kind==='setup'?'下载安装版':'下载便携版')+'（'+Math.round(a.size/1024/1024)+' MiB）'),'暂不更新'],defaultId:choices.length,cancelId:choices.length});
+  const asset=choices[response];if(!asset)return {status:'cancelled'};
+  const file=await updater.downloadAsset(asset,app.getPath('downloads'));
+  if(asset.kind==='portable'){
+    await dialog.showMessageBox(hub,{type:'info',title:'下载校验成功',message:'便携版已下载并通过 SHA256 校验。',detail:'请正常退出当前客户端，再用新 EXE 替换旧版。浏览记录与配置不会因替换 EXE 自动清除。'});
+    shell.showItemInFolder(file);return {status:'downloaded'};
+  }
+  const next=await dialog.showMessageBox(hub,{type:'question',title:'安装更新',message:'安装版 SHA256 校验成功。',detail:'安装包可能未签名。关闭 Hub 后启动安装向导，由你确认安装位置。请确保所有任务已结束、必要数据已备份。',buttons:['退出 Hub 并打开安装器','仅打开下载文件夹','稍后'],defaultId:2,cancelId:2});
+  if(next.response===1){shell.showItemInFolder(file);return {status:'downloaded'};}
+  if(next.response!==0)return {status:'downloaded'};
+  if(jobs.size||pending.size){shell.showItemInFolder(file);return {status:'busy'};}
+  await updater.verifyFile(file,asset);
+  // Spawn only the exact verified installer selected in the trusted native dialog.
+  const child=spawn(file,[],{detached:true,stdio:'ignore',windowsHide:false});
+  await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});
+  child.unref();app.quit();return {status:'installing'};
+ }finally{updateBusy=false;}
+})
+
 trusted('attachment-read',ref=>vault.read(ref))
 trusted('finished',()=>{
  if(!hub.isFocused())new Notification({title:'AI Router Hub',body:'本轮生成已结束'}).show()

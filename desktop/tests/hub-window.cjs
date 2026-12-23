@@ -46,6 +46,20 @@ async function check(wc){
     throw Error(s)
   }
   await wait(750)
+  if(!retry){
+    const dialog=require('electron').dialog;
+    const updateModule=require(process.argv.includes('--asar')?path.join(root,require('../package.json').build.directories.output,'win-unpacked/resources/app.asar/updater.cjs'):'../updater.cjs');
+    const oldFetch=updateModule.fetchReleases,oldDialog=dialog.showMessageBox;
+    let checked=0,shown=0;
+    updateModule.fetchReleases=async()=>{checked++;return null};
+    dialog.showMessageBox=async(_,opts)=>{assert.match(opts.message,/已是可用最新版本/);shown++;return {response:0}};
+    try{
+      assert.equal(await js('typeof desktop.checkUpdate'), 'function');
+      await js('document.getElementById("checkUpdate").click()');
+      await until('!document.getElementById("checkUpdate").disabled');
+      assert.equal(checked,1);assert.equal(shown,1);
+    } finally {updateModule.fetchReleases=oldFetch;dialog.showMessageBox=oldDialog;}
+  }
   const cfg={model:retry?'qwen3-vl-plus':'qwen-vl-plus',baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',apiKey:'mock'}
   await js('desktop.store("set",{settings:{qwen:'+JSON.stringify(cfg)+'}})')
   const loaded = new Promise(r=>wc.once('did-finish-load',r))
