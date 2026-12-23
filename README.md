@@ -1,5 +1,17 @@
 # AI Router Hub
 
+在同一个输入框中使用 ChatGPT、Claude、Gemini、Grok 等网页模型，或通过 API 接入 DeepSeek、通义千问和 MiniMax。仓库提供 Chrome 扩展 v1.7.1 源码，Windows 客户端可直接下载。
+
+## Windows 客户端下载
+
+**[下载安装版](https://github.com/yueyingcanying/ai-router-hub/releases/download/desktop-v2.0.0-alpha.1/AI-Router-Hub-2.0.0-alpha.1-win-x64-Setup.exe)** · [下载单文件便携版](https://github.com/yueyingcanying/ai-router-hub/releases/download/desktop-v2.0.0-alpha.1/AI-Router-Hub-2.0.0-alpha.1-win-x64-Portable.exe) · [版本说明与 SHA-256 校验值](https://github.com/yueyingcanying/ai-router-hub/releases/tag/desktop-v2.0.0-alpha.1)
+
+Windows x64 · 2.0.0 Alpha 1 预发布版 · 尚未签名
+
+客户端通过历史分页和流式输出限频减少长对话的渲染开销。已内置 Python 本地服务，首次使用需分别登录各模型平台。真实账号兼容性仍待验证。
+
+使用 Chrome 扩展请参阅[安装步骤](#安装)。
+
 ## Notion 项目与每日工作日志（v1.7.1）
 
 1. 给内部集成授予读取内容权限，在各项目首页添加连接。需要追加每日日志时再授予插入内容权限。
@@ -76,9 +88,9 @@ Persistent 和普通模式均不限制工具调用总轮数。Persistent 下同�
 ## 安装
 
 1. Chrome 打开 `chrome://extensions`，开启开发者模式，「加载已解压的扩展程序」选本目录。
-2. 安装 Native Host：以管理员身份运行
+2. 在项目根目录打开 PowerShell，运行以下命令安装 Native Host。将占位符替换为实际扩展 ID。
    `powershell -ExecutionPolicy Bypass -File bridge\install_native_host.ps1 -ExtensionId <你的扩展ID>`
-   （脚本会按当前目录生成 `native_host.bat` 与注册表项；仓库里的 `.bat`/`.json` 是作者机器的示例路径。）
+   脚本会为当前用户生成启动脚本、桥接配置与注册表项。
 3. 打开扩展，在设置里填 API Key（DeepSeek / 千问 / MiniMax 可共用同一把千问 MaaS Key），选择工作区文件夹。
 
 建议把工作区放在多个工具都能访问的共享目录里，这样扩展里的 AI、桌面 Agent 和你自己看的是同一份文件。
