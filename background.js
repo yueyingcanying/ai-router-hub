@@ -125,6 +125,17 @@ async function findProviderTab(providerId) {
   return null;
 }
 
+// Keep project threads separate, including across service-worker restarts.
+async function conversationTab(providerId, scope = '') {
+  const cfg = WEB_PROVIDERS[providerId];
+  if (!cfg) return null;
+  const tabs = await chrome.tabs.query({url:cfg.matchPattern});
+  const key = tab => 'projectTab:' + tab.id;
+  const scopes = await chrome.storage.session.get(tabs.map(key));
+  return tabs.find(tab => (scopes[key(tab)] || '') === scope);
+}
+chrome.tabs.onRemoved.addListener(id => chrome.storage.session.remove('projectTab:' + id));
+
 // 工作台可能是独立小窗。网页端始终在同一浏览模式的普通窗口中打开。
 async function createProviderTab(url, active, source) {
   const windows = await chrome.windows.getAll({ windowTypes: ['normal'] });
@@ -252,7 +263,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'GET_PROVIDER_TAB_URL') {
     (async () => {
-      const tab = await findProviderTab(msg.providerId);
+      const tab = await conversationTab(msg.providerId, msg.scope);
       sendResponse({ ok: Boolean(tab), url: tab?.url || '' });
     })();
     return true;
@@ -310,7 +321,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'STOP_WEB_WATCH') {
     (async () => {
-      const tab = await findProviderTab(msg.providerId);
+      const tab = await conversationTab(msg.providerId, msg.scope);
       if (tab) {
         try {
           await sendToProviderTab(tab.id, { type: 'STOP_WATCH', requestId: msg.requestId });
@@ -331,9 +342,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return sendResponse({ ok: false, error: '不支持的网页模型' });
       }
 
-      let tab = await findProviderTab(providerId);
+      let tab = await conversationTab(providerId, msg.scope);
       if (!tab) {
         tab = await createProviderTab(cfg.url, false, sender.tab);
+        if (msg.scope) await chrome.storage.session.set({['projectTab:' + tab.id]:msg.scope});
       }
       providerTabIds.set(providerId, tab.id);
       chrome.tabs.update(tab.id, { autoDiscardable: false }).catch(() => {});

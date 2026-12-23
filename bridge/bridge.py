@@ -13,8 +13,11 @@ import secrets
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from datetime import datetime
 from pathlib import Path
+if __package__:
+    from .workspace_tools import apply_patch, run_session
+else:
+    from workspace_tools import apply_patch, run_session
 
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv"}
@@ -31,122 +34,6 @@ def resolve_safe_path(workspace_root: Path, rel_path: str, allow_root: bool = Tr
     except ValueError:
         raise PermissionError(f"禁止越权访问工作区外的路径: {rel_path}")
     return candidate
-
-
-# ---- 共享工作区状态：所有 AI 共用同一份 STATE / LOG ----
-SHARED_DIR_NAME = ".ai-router"
-STATE_TEMPLATE = """# 共享工作区状态（所有 AI 共读共写）
-
-## 当前目标
-（待填写：这个工作区正在做什么）
-
-## 已完成
--
-
-## 待办
--
-
-## 关键决定与注意事项
--
-"""
-LOG_HEADER = "# 操作日志（扩展自动追加，勿手动改）\n\n"
-
-
-def ensure_shared_state(workspace_root: Path) -> Path:
-    shared = workspace_root / SHARED_DIR_NAME
-    shared.mkdir(parents=True, exist_ok=True)
-    state_file = shared / "STATE.md"
-    if not state_file.exists():
-        state_file.write_text(STATE_TEMPLATE, encoding="utf-8")
-    log_file = shared / "LOG.md"
-    if not log_file.exists():
-        log_file.write_text(LOG_HEADER, encoding="utf-8")
-    return shared
-
-
-def _tree_lines(root: Path, max_depth: int = 2, max_lines: int = 120) -> list:
-    lines = []
-
-    def walk(dir_path: Path, depth: int, prefix: str):
-        if depth > max_depth or len(lines) >= max_lines:
-            return
-        try:
-            items = sorted(dir_path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
-        except OSError:
-            return
-        for item in items:
-            if len(lines) >= max_lines:
-                lines.append(f"{prefix}…（目录过长，已截断）")
-                return
-            if item.is_dir():
-                lines.append(f"{prefix}{item.name}/")
-                if item.name not in SKIP_DIRS and item.name != SHARED_DIR_NAME:
-                    walk(item, depth + 1, prefix + "  ")
-            else:
-                lines.append(f"{prefix}{item.name}")
-
-    walk(root, 1, "- ")
-    return lines
-
-
-def _recent_files(root: Path, limit: int = 8) -> list:
-    found = []
-    visited = 0
-    for dir_path, dir_names, file_names in os.walk(root):
-        dir_names[:] = [d for d in dir_names if d not in SKIP_DIRS and d != SHARED_DIR_NAME]
-        for name in file_names:
-            visited += 1
-            if visited > 3000:
-                break
-            p = Path(dir_path) / name
-            try:
-                found.append((p.stat().st_mtime, p.relative_to(root).as_posix()))
-            except OSError:
-                continue
-        if visited > 3000:
-            break
-    found.sort(reverse=True)
-    return [
-        f"- {rel}（{datetime.fromtimestamp(mt).strftime('%m-%d %H:%M')}）"
-        for mt, rel in found[:limit]
-    ]
-
-
-def workspace_brief(workspace_root: Path) -> dict:
-    shared = ensure_shared_state(workspace_root)
-    state_text = (shared / "STATE.md").read_text(encoding="utf-8", errors="replace").strip()
-    log_lines = [
-        ln for ln in (shared / "LOG.md").read_text(encoding="utf-8", errors="replace").splitlines()
-        if ln.startswith("- ")
-    ]
-    parts = [
-        "[共享工作区简报 · 所有 AI 共用同一工作区，以下为当前真实状态]",
-        f"工作区路径: {workspace_root}",
-        "目录（2 层）:",
-        "\n".join(_tree_lines(workspace_root)) or "- （空目录）",
-        "最近改动的文件:",
-        "\n".join(_recent_files(workspace_root)) or "- （无）",
-        f"[共享状态 {SHARED_DIR_NAME}/STATE.md]",
-        state_text[:3000],
-        f"[最近操作日志 {SHARED_DIR_NAME}/LOG.md]",
-        "\n".join(log_lines[-15:]) if log_lines else "- （暂无记录）",
-    ]
-    return {"ok": True, "workspace": str(workspace_root), "brief": "\n".join(parts)[:7000]}
-
-
-def append_log_entry(workspace_root: Path, provider: str, tool: str, detail: str, status: str) -> dict:
-    shared = ensure_shared_state(workspace_root)
-    def _clean(v, n):
-        return " ".join(str(v or "").split()).replace("|", "/")[:n]
-    clean_detail = " ".join(str(detail or "").split())[:200]
-    line = (
-        f"- {datetime.now().strftime('%Y-%m-%d %H:%M')} | {_clean(provider, 40) or 'unknown'} | "
-        f"{_clean(tool, 40) or 'unknown'} | {_clean(status, 20) or 'done'} | {clean_detail}\n"
-    )
-    with open(shared / "LOG.md", "a", encoding="utf-8") as f:
-        f.write(line)
-    return {"ok": True, "logged": line.strip()}
-
 
 
 PROTECTED_DIR_NAMES = {".git", ".vscode", ".idea", ".github", ".husky", ".claude"}
@@ -175,7 +62,7 @@ def guard_protected_write(rel_path: str, confirmed: bool, workspace_root: Path |
             continue
         name = segs[-1]
         if name == "log.md" and ".ai-router" in segs:
-            return "禁止手动改写 .ai-router/LOG.md（操作日志由扩展自动记录）"
+            return "禁止手动改写 .ai-router/LOG.md（旧版日志受保护）"
         protected = (
             any(s in PROTECTED_DIR_NAMES for s in segs)
             or name in PROTECTED_FILE_NAMES
@@ -214,7 +101,8 @@ def run_shell(cmd: str, cwd: Path, timeout: int = 60):
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
-def make_handler(workspace_root: Path, token: str):
+def make_handler(workspace_root: Path, token: str, extra_roots=()):
+    allowed = list(dict.fromkeys([workspace_root, *extra_roots]))
     class BridgeHandler(BaseHTTPRequestHandler):
         def _send_json(self, status: int, payload: dict):
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -249,6 +137,7 @@ def make_handler(workspace_root: Path, token: str):
                 self._send_json(200, {
                     "ok": True,
                     "workspace": str(workspace_root),
+                    "workspaces": list(map(str, allowed)),
                     "platform": sys.platform
                 })
                 return
@@ -264,18 +153,13 @@ def make_handler(workspace_root: Path, token: str):
                 return
 
             try:
-                if self.path == "/api/workspace_brief":
-                    return self._send_json(200, workspace_brief(workspace_root))
-
-                if self.path == "/api/append_log":
-                    return self._send_json(200, append_log_entry(
-                        workspace_root,
-                        data.get("provider", ""),
-                        data.get("tool", ""),
-                        data.get("detail", ""),
-                        data.get("status", ""),
-                    ))
-
+                workspace_root = Path(data["targetWorkspace"]) if data.get("targetWorkspace") else allowed[0]
+                if workspace_root not in allowed or workspace_root.resolve() != workspace_root:
+                    raise PermissionError("目录不在授权清单中")
+                if data.get("expectedWorkspace") and Path(data["expectedWorkspace"]) != workspace_root:
+                    raise PermissionError("工作区已切换，请重新发起操作")
+                if self.path == "/api/apply_patch":
+                    return self._send_json(200, apply_patch(workspace_root, data, resolve_safe_path, guard_protected_write))
                 if self.path == "/api/list_dir":
                     rel = data.get("path", ".")
                     target = resolve_safe_path(workspace_root, rel)
@@ -283,7 +167,7 @@ def make_handler(workspace_root: Path, token: str):
                         return self._send_json(400, {"ok": False, "error": f"不是目录: {rel}"})
                     entries = []
                     for item in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-                        if item.name in {".git", "node_modules", "__pycache__", ".venv"}:
+                        if item.name in SKIP_DIRS:
                             continue
                         entries.append({
                             "name": item.name,
@@ -353,7 +237,7 @@ def make_handler(workspace_root: Path, token: str):
                     cmd = data.get("command", "").strip()
                     if not cmd:
                         return self._send_json(400, {"ok": False, "error": "命令不能为空"})
-                    proc = run_shell(cmd, workspace_root)
+                    proc = run_session(workspace_root, data, cmd) if data.get("session") else run_shell(cmd, workspace_root)
 
                     def decode_bytes(raw: bytes) -> str:
                         if not raw:
@@ -371,7 +255,7 @@ def make_handler(workspace_root: Path, token: str):
                     stderr_str = decode_bytes(proc.stderr)
                     output = stdout_str + (("\n[stderr]\n" + stderr_str) if stderr_str else "")
                     if len(output) > 20000:
-                        output = output[:20000] + "\n... [输出已截断]"
+                        output = output[:7980] + "\n[中间输出已省略]\n" + output[-12000:]
                     return self._send_json(200, {
                         "ok": True,
                         "exitCode": proc.returncode,
@@ -395,22 +279,22 @@ def make_handler(workspace_root: Path, token: str):
 
 def main():
     parser = argparse.ArgumentParser(description="AI Router Hub Local Workspace Bridge")
-    parser.add_argument("--workspace", "-w", default=os.getcwd(), help="允许 AI 操作的本地工作区目录")
+    parser.add_argument("--workspace", "-w", action="append", help="允许 AI 操作的目录，可重复传入")
     parser.add_argument("--port", "-p", type=int, default=18765, help="监听端口 (默认 18765)")
     parser.add_argument("--token", "-t", default="", help="自定义访问 Token（留空则自动生成）")
     args = parser.parse_args()
 
-    workspace_root = Path(args.workspace).resolve()
-    if not workspace_root.is_dir():
-        print(f"错误：工作区目录不存在 -> {workspace_root}", file=sys.stderr)
-        sys.exit(1)
+    roots = [Path(p).resolve() for p in (args.workspace or [os.getcwd()])]
+    workspace_root = roots[0]
+    if any(not p.is_dir() for p in roots):
+        parser.error("工作区目录不存在")
 
     token = args.token or secrets.token_urlsafe(18)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(workspace_root, token))
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(workspace_root, token, roots[1:]))
 
     print("=" * 60)
     print("AI Router Hub 本地桥接服务已启动")
-    print(f"工作区目录 : {workspace_root}")
+    print("工作区目录 :", *roots)
     print(f"服务地址   : http://127.0.0.1:{args.port}")
     print(f"访问 Token : {token}")
     print("请将服务地址与 Token 填入扩展“设置 -> 本地工作区桥接”中。")

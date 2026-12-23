@@ -143,10 +143,31 @@
               <option value="concise">极简直给</option>
             </select>
             <span id="routeHint" class="route-hint">将自动分析问题类型并分配最佳可用模型</span>
-            <button id="pickWorkspaceBtn" class="btn-secondary btn-sm" title="弹出系统文件夹选择框切换本地工作区">
+            <button id="pickWorkspaceBtn" class="btn-secondary btn-sm" title="管理多个本地目录">
               <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span>选择工作区</span>
             </button>
           </div>
+          <section id="workspacePanel" class="hidden" aria-label="已授权本地目录">
+            <div class="project-row"><strong>本地目录</strong>
+              <button type="button" id="addWorkspace" class="btn-secondary btn-sm">＋ 添加目录</button>
+              <span id="workspaceStatus" role="status"></span>
+            </div>
+            <div id="workspaceList"></div>
+          </section>
+          <section id="projectPanel" class="hidden" aria-label="Notion 项目">
+            <div class="project-row">
+              <label for="projectSelect">主项目</label>
+              <select class="model-select" id="projectSelect" aria-label="选择主项目及日志归属"></select>
+              <select class="model-select" id="addRelated" aria-label="添加只读关联项目" disabled></select>
+              <button type="button" id="projectRefresh" class="btn-secondary btn-sm">刷新摘要</button>
+              <button type="button" id="projectReload" class="btn-secondary btn-sm">更新列表</button>
+            </div>
+            <div class="project-row" id="relatedProjects"></div>
+            <details id="projectDetails">
+              <summary id="projectStatus" aria-live="polite">请选择项目</summary>
+              <pre id="projectPreview"></pre>
+            </details>
+          </section>
           <input type="file" id="filePickerInput" multiple class="hidden" />
           <div id="attachedFilesBar" class="attached-files hidden"></div>
           <div class="prompt-editor">
@@ -162,6 +183,10 @@
               <input type="checkbox" id="agentModeToggle" />
               <span class="toggle-label"><svg class="icon" aria-hidden="true"><use href="#i-bot"></use></svg><span>Agent</span></span>
             </label>
+            <label class="agent-toggle" title="分享所选项目摘要、目录和未汇总记录。仅允许追加每日日志。">
+              <input type="checkbox" id="notionToggle" />
+              <span class="toggle-label">Notion</span>
+            </label>
             <label class="agent-toggle" title="先只读调研并输出修改计划，等你批准后再动手改文件">
               <input type="checkbox" id="planModeToggle" />
               <span class="toggle-label"><svg class="icon" aria-hidden="true"><use href="#i-clipboard-list"></use></svg><span>Plan</span></span>
@@ -170,9 +195,13 @@
               <input type="checkbox" id="webModeToggle" />
               <span class="toggle-label"><svg class="icon" aria-hidden="true"><use href="#i-globe"></use></svg><span>联网</span></span>
             </label>
+            <label class="agent-toggle persistent-toggle" title="从下一次发送起自动执行所有终端命令（可影响工作区外）和文件增删改。所有会话共用，仅在可信任务中开启。Plan 仍只读。">
+              <input type="checkbox" id="persistentModeToggle" />
+              <span class="toggle-label"><span aria-hidden="true">∞</span> Persistent</span>
+            </label>
           </div>
           <div class="composer-actions">
-            <button id="toggleOptionsBtn" class="btn-icon" aria-controls="composerOptions" aria-expanded="true" aria-label="收起模型、风格和工作区" title="收起模型、风格和工作区">
+            <button id="toggleOptionsBtn" class="btn-icon" aria-controls="composerOptions workspacePanel projectPanel" aria-expanded="true" aria-label="收起模型、风格、本地目录和 Notion 项目" title="收起模型、风格、本地目录和 Notion 项目">
               <svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg>
             </button>
             <button id="sendBtn" class="btn-send" title="发送 / 停止"><svg class="icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg><span>发送</span></button>
@@ -301,10 +330,7 @@
             <button id="testBridgeBtn" class="btn-secondary btn-sm"><svg class="icon" aria-hidden="true"><use href="#i-activity"></use></svg><span>测试连接</span></button>
             <span id="bridgeTestResult" class="hint-text" style="margin: 0;"></span>
           </div>
-          <label class="inline-check" style="margin-bottom: 10px;">
-            <input type="checkbox" id="autoApproveWrites" />
-            <span>自动允许文件写入/编辑（无需每次点击确认；终端命令仍需手动确认）</span>
-          </label>
+          <p class="hint-text">默认仅自动执行常见只读命令。Persistent 开启后自动确认文件增删改和所有终端命令，包括复用 CMD 会话。命令可影响工作区外的文件。</p>
           <details>
             <summary class="hint-text" style="cursor: pointer;">高级：自定义附加系统提示词 / 改用本地 HTTP Bridge 模式</summary>
             <label style="margin-top: 8px;">附加系统提示词（会追加在所选风格预设之后，留空则仅用预设）
@@ -344,6 +370,27 @@
               <input type="password" id="tavilyKey" placeholder="tvly-...（留空则用免费搜索源）" />
             </label>
           </div>
+        </div>
+        <div class="settings-section">
+          <h3>6. Notion 任务与进度</h3>
+          <p class="hint-text">每行一个项目首页链接。留空则从集成可访问的页面中选择。给集成授予读取内容权限，在页面中添加连接。追加每日日志还需插入内容权限。链接保存在本机。默认使用 Windows DPAPI 加密令牌，保存在当前 Chrome 配置文件中。</p>
+          <label>项目首页链接（可选）<textarea id="notionPages" rows="3" placeholder="https://www.notion.so/…"></textarea></label>
+          <label>内部集成令牌 <input type="password" autocomplete="off" id="notionToken" placeholder="粘贴令牌，保存后自动解锁" /></label>
+          <label class="inline-check"><input type="checkbox" id="rememberNotion" checked /> 在此设备加密保存新令牌（需 Windows 本地桥接）</label>
+          <p class="hint-text" id="notionVaultStatus" role="status"></p>
+          <button type="button" class="btn-secondary btn-sm hidden" id="forgetNotion">忘记令牌</button>
+          <p class="hint-text">选择时在本地扫描所选项目及其子页。提问时向所选模型分享摘要和目录，模型可按需读取目录内页面。读取片段会进入会话历史。提问前核对未勾选的日志。日志只追加到主项目的直属子页「10｜AI 每日工作日志」。API 模型自动追加，网页模型需确认。小洞汇总后勾选。没有专用日志页或启用 Plan 时只读。</p>
+          <button type="button" class="btn-secondary btn-sm" id="previewNotion">测试连接并预览项目列表</button>
+          <pre id="notionPreview" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto" aria-live="polite"></pre>
+        </div>
+        <div class="settings-section">
+          <h3>7. 操作日志</h3>
+          <p class="hint-text">仅保存在当前浏览器的扩展存储中，保留最近 1000 条本地文件变更及命令执行记录。新日志不保存命令参数和文件正文。</p>
+          <p id="operationWarning" role="status"></p>
+          <details id="operationHistory">
+            <summary>查看操作记录（最新在前）</summary>
+            <pre id="operationList" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto"></pre>
+          </details>
         </div>
       </div>
       <div class="modal-footer">

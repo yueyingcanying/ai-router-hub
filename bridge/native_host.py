@@ -13,8 +13,13 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from datetime import datetime
 from pathlib import Path
+if __package__:
+    from .notion_vault import vault_request
+    from .workspace_tools import apply_patch, run_session
+else:
+    from notion_vault import vault_request
+    from workspace_tools import apply_patch, run_session
 
 CONFIG_FILE = Path.home() / ".ai_router_hub_workspace"
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv"}
@@ -22,22 +27,27 @@ SEND_LOCK = threading.Lock()
 STATE_LOCK = threading.Lock()
 
 
-def load_last_workspace() -> Path | None:
+def load_workspaces():
     try:
-        if CONFIG_FILE.is_file():
-            p = Path(CONFIG_FILE.read_text(encoding="utf-8").strip()).resolve()
-            if p.is_dir():
-                return p
-    except Exception:
-        pass
-    return None
+        raw = CONFIG_FILE.read_text(encoding="utf-8").strip()
+        values = json.loads(raw) if raw.startswith("[") else [raw]
+        return list(dict.fromkeys(Path(v).resolve() for v in values if v and Path(v).is_dir()))
+    except (OSError, ValueError, TypeError):
+        return []
 
 
-def save_last_workspace(p: Path):
-    try:
-        CONFIG_FILE.write_text(str(p), encoding="utf-8")
-    except Exception:
-        pass
+def workspace_info(roots):
+    return {"ok": True, "workspace": str(roots[0]) if roots else "",
+            "workspaces": [str(root) for root in roots]}
+
+
+def save_workspaces(state, roots):
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps([str(root) for root in roots]), encoding="utf-8")
+    tmp.replace(CONFIG_FILE)
+    state["workspaces"] = roots
+    state["workspace"] = roots[0] if roots else None
+    return workspace_info(roots)
 
 
 def resolve_safe_path(workspace_root: Path | None, rel_path: str, allow_root: bool = True) -> Path:
@@ -53,121 +63,6 @@ def resolve_safe_path(workspace_root: Path | None, rel_path: str, allow_root: bo
     except ValueError:
         raise PermissionError(f"禁止越权访问工作区外的路径: {rel_path}")
     return candidate
-
-
-# ---- 共享工作区状态：所有 AI 共用同一份 STATE / LOG ----
-SHARED_DIR_NAME = ".ai-router"
-STATE_TEMPLATE = """# 共享工作区状态（所有 AI 共读共写）
-
-## 当前目标
-（待填写：这个工作区正在做什么）
-
-## 已完成
--
-
-## 待办
--
-
-## 关键决定与注意事项
--
-"""
-LOG_HEADER = "# 操作日志（扩展自动追加，勿手动改）\n\n"
-
-
-def ensure_shared_state(workspace_root: Path) -> Path:
-    shared = workspace_root / SHARED_DIR_NAME
-    shared.mkdir(parents=True, exist_ok=True)
-    state_file = shared / "STATE.md"
-    if not state_file.exists():
-        state_file.write_text(STATE_TEMPLATE, encoding="utf-8")
-    log_file = shared / "LOG.md"
-    if not log_file.exists():
-        log_file.write_text(LOG_HEADER, encoding="utf-8")
-    return shared
-
-
-def _tree_lines(root: Path, max_depth: int = 2, max_lines: int = 120) -> list:
-    lines = []
-
-    def walk(dir_path: Path, depth: int, prefix: str):
-        if depth > max_depth or len(lines) >= max_lines:
-            return
-        try:
-            items = sorted(dir_path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
-        except OSError:
-            return
-        for item in items:
-            if len(lines) >= max_lines:
-                lines.append(f"{prefix}…（目录过长，已截断）")
-                return
-            if item.is_dir():
-                lines.append(f"{prefix}{item.name}/")
-                if item.name not in SKIP_DIRS and item.name != SHARED_DIR_NAME:
-                    walk(item, depth + 1, prefix + "  ")
-            else:
-                lines.append(f"{prefix}{item.name}")
-
-    walk(root, 1, "- ")
-    return lines
-
-
-def _recent_files(root: Path, limit: int = 8) -> list:
-    found = []
-    visited = 0
-    for dir_path, dir_names, file_names in os.walk(root):
-        dir_names[:] = [d for d in dir_names if d not in SKIP_DIRS and d != SHARED_DIR_NAME]
-        for name in file_names:
-            visited += 1
-            if visited > 3000:
-                break
-            p = Path(dir_path) / name
-            try:
-                found.append((p.stat().st_mtime, p.relative_to(root).as_posix()))
-            except OSError:
-                continue
-        if visited > 3000:
-            break
-    found.sort(reverse=True)
-    return [
-        f"- {rel}（{datetime.fromtimestamp(mt).strftime('%m-%d %H:%M')}）"
-        for mt, rel in found[:limit]
-    ]
-
-
-def workspace_brief(workspace_root: Path) -> dict:
-    shared = ensure_shared_state(workspace_root)
-    state_text = (shared / "STATE.md").read_text(encoding="utf-8", errors="replace").strip()
-    log_lines = [
-        ln for ln in (shared / "LOG.md").read_text(encoding="utf-8", errors="replace").splitlines()
-        if ln.startswith("- ")
-    ]
-    parts = [
-        "[共享工作区简报 · 所有 AI 共用同一工作区，以下为当前真实状态]",
-        f"工作区路径: {workspace_root}",
-        "目录（2 层）:",
-        "\n".join(_tree_lines(workspace_root)) or "- （空目录）",
-        "最近改动的文件:",
-        "\n".join(_recent_files(workspace_root)) or "- （无）",
-        f"[共享状态 {SHARED_DIR_NAME}/STATE.md]",
-        state_text[:3000],
-        f"[最近操作日志 {SHARED_DIR_NAME}/LOG.md]",
-        "\n".join(log_lines[-15:]) if log_lines else "- （暂无记录）",
-    ]
-    return {"ok": True, "workspace": str(workspace_root), "brief": "\n".join(parts)[:7000]}
-
-
-def append_log_entry(workspace_root: Path, provider: str, tool: str, detail: str, status: str) -> dict:
-    shared = ensure_shared_state(workspace_root)
-    def _clean(v, n):
-        return " ".join(str(v or "").split()).replace("|", "/")[:n]
-    clean_detail = " ".join(str(detail or "").split())[:200]
-    line = (
-        f"- {datetime.now().strftime('%Y-%m-%d %H:%M')} | {_clean(provider, 40) or 'unknown'} | "
-        f"{_clean(tool, 40) or 'unknown'} | {_clean(status, 20) or 'done'} | {clean_detail}\n"
-    )
-    with open(shared / "LOG.md", "a", encoding="utf-8") as f:
-        f.write(line)
-    return {"ok": True, "logged": line.strip()}
 
 
 def read_message() -> dict | None:
@@ -243,7 +138,7 @@ def guard_protected_write(rel_path: str, confirmed: bool, workspace_root: Path |
             continue
         name = segs[-1]
         if name == "log.md" and ".ai-router" in segs:
-            return "禁止手动改写 .ai-router/LOG.md（操作日志由扩展自动记录）"
+            return "禁止手动改写 .ai-router/LOG.md（旧版日志受保护）"
         protected = (
             any(s in PROTECTED_DIR_NAMES for s in segs)
             or name in PROTECTED_FILE_NAMES
@@ -282,7 +177,7 @@ def run_shell(cmd: str, cwd: Path, timeout: int = 60):
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
-TOOL_ACTIONS = {"list_dir", "read_file", "edit_file", "write_file", "delete_file", "run_command"}
+TOOL_ACTIONS = {"list_dir", "read_file", "edit_file", "write_file", "delete_file", "run_command", "apply_patch"}
 
 
 def handle_request(state: dict, req: dict) -> dict:
@@ -292,17 +187,53 @@ def handle_request(state: dict, req: dict) -> dict:
 
     with STATE_LOCK:
         workspace: Path | None = state["workspace"]
+        roots = state.get("workspaces", [workspace] if workspace else [])
+    if req.get("targetWorkspace"):
+        target_root = Path(req["targetWorkspace"])
+        if target_root not in roots or target_root.resolve() != target_root or not target_root.is_dir():
+            raise PermissionError("目录已移除或不可用，请重新选择")
+        workspace = target_root
+    if req.get("expectedWorkspace") and Path(req["expectedWorkspace"]) != workspace:
+        raise PermissionError("工作区已切换，请重新发起操作")
+    if action == "apply_patch":
+        return apply_patch(workspace, req, resolve_safe_path, guard_protected_write)
+
+    if action in ("protect_notion_token", "restore_notion_token"):
+        return vault_request(req)
+
+    if action == "finish_log_import":
+        # Only discard this installation's staging file after an exact read-back.
+        pending = Path(__file__).resolve().with_name("legacy-operations.local.json")
+        with STATE_LOCK:
+            if pending.is_symlink() or not pending.is_file():
+                return {"ok": True}
+            rows = json.loads(pending.read_text(encoding="utf-8"))
+            if not rows or rows != req.get("verified"):
+                return {"ok": False, "error": "旧日志未校验，已保留暂存文件"}
+            pending.unlink()
+        return {"ok": True}
 
     if action == "health":
         return {
             "ok": True,
-            "workspace": str(workspace) if workspace else "",
+            **workspace_info(roots),
+            "pendingLogImport": Path(__file__).resolve().with_name("legacy-operations.local.json").is_file(),
             "platform": sys.platform
         }
 
     if action == "load_project_rules":
         if workspace is None or not workspace.is_dir():
             return {"ok": True, "rulesText": "", "commands": []}
+        if req.get("commandName"):
+            folder = resolve_safe_path(workspace, ".claude/commands")
+            commands = []
+            if folder.is_dir():
+                for md in folder.glob("*.md"):
+                    if md.stem == req["commandName"] and md.is_file():
+                        path = resolve_safe_path(workspace, ".claude/commands/" + md.name)
+                        commands.append({"name": md.stem, "content": path.read_text(encoding="utf-8", errors="replace")[:6000]})
+                        break
+            return {"ok": True, "commands": commands}
         parts = []
         for candidate_rel in ("CLAUDE.md", ".claude/CLAUDE.md"):
             p = workspace / candidate_rel
@@ -328,22 +259,6 @@ def handle_request(state: dict, req: dict) -> dict:
             "commands": commands
         }
 
-    if action == "workspace_brief":
-        if workspace is None or not workspace.is_dir():
-            raise PermissionError("尚未选择本地工作区，请先点击顶栏“📂 选择工作区”。")
-        return workspace_brief(workspace)
-
-    if action == "append_log":
-        if workspace is None or not workspace.is_dir():
-            raise PermissionError("尚未选择本地工作区，请先点击顶栏“📂 选择工作区”。")
-        return append_log_entry(
-            workspace,
-            req.get("provider", ""),
-            req.get("tool", ""),
-            req.get("detail", ""),
-            req.get("status", ""),
-        )
-
     if action == "pick_workspace":
         selected = pick_folder_dialog(workspace)
         if not selected:
@@ -352,9 +267,26 @@ def handle_request(state: dict, req: dict) -> dict:
         if not p.is_dir():
             return {"ok": False, "error": f"无效目录: {selected}"}
         with STATE_LOCK:
-            state["workspace"] = p
-        save_last_workspace(p)
-        return {"ok": True, "workspace": str(p)}
+            current = state.get("workspaces", roots)
+            if any(p.is_relative_to(existing) for existing in current):
+                return {**workspace_info(current), "covered": True}
+            roots = [existing for existing in current if not existing.is_relative_to(p)]
+            if current and current[0].is_relative_to(p):
+                roots.insert(0, p)
+            else:
+                roots.append(p)
+            return save_workspaces(state, roots)
+
+    if action in ("remove_workspace", "default_workspace"):
+        with STATE_LOCK:
+            current = state.get("workspaces", roots)
+            p = Path(req["path"])
+            if p not in current:
+                raise PermissionError("目录未授权")
+            remaining = [root for root in current if root != p]
+            if action == "default_workspace":
+                remaining.insert(0, p)
+            return save_workspaces(state, remaining)
 
     if action == "set_workspace":
         raw_path = (req.get("path") or "").strip()
@@ -364,9 +296,7 @@ def handle_request(state: dict, req: dict) -> dict:
         if not p.is_dir():
             return {"ok": False, "error": f"目录不存在: {raw_path}"}
         with STATE_LOCK:
-            state["workspace"] = p
-        save_last_workspace(p)
-        return {"ok": True, "workspace": str(p)}
+            return save_workspaces(state, [p])
 
     if action == "list_dir":
         rel = req.get("path", ".")
@@ -447,7 +377,7 @@ def handle_request(state: dict, req: dict) -> dict:
         cmd = (req.get("command") or "").strip()
         if not cmd:
             return {"ok": False, "error": "命令不能为空"}
-        proc = run_shell(cmd, workspace)
+        proc = run_session(workspace, req, cmd) if req.get("session") else run_shell(cmd, workspace)
 
         def decode_bytes(raw: bytes) -> str:
             if not raw:
@@ -465,7 +395,7 @@ def handle_request(state: dict, req: dict) -> dict:
         stderr_str = decode_bytes(proc.stderr)
         output = stdout_str + (("\n[stderr]\n" + stderr_str) if stderr_str else "")
         if len(output) > 20000:
-            output = output[:20000] + "\n... [输出已截断]"
+            output = output[:7980] + "\n[中间输出已省略]\n" + output[-12000:]
         return {
             "ok": True,
             "exitCode": proc.returncode,
@@ -522,7 +452,7 @@ def handle_request(state: dict, req: dict) -> dict:
     return {"ok": False, "error": f"未知操作: {action}"}
 
 
-BACKGROUND_ACTIONS = {"http_chat", "run_command"}
+BACKGROUND_ACTIONS = {"http_chat", "run_command", "read_file", "list_dir"}
 
 
 def dispatch(state: dict, req: dict):
@@ -540,7 +470,8 @@ def dispatch(state: dict, req: dict):
 
 
 def main():
-    state = {"workspace": load_last_workspace()}
+    roots = load_workspaces()
+    state = {"workspace": roots[0] if roots else None, "workspaces": roots}
     while True:
         try:
             req = read_message()

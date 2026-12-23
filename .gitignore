@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+bridge/legacy-operations.local.json
+
+bridge/native_host.bat
+bridge/com.ai_router_hub.bridge.json

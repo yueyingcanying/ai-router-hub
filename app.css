@@ -2183,6 +2183,8 @@ details[open] > summary.tool-card-header::before {
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
     "options options"
+    "workspaces workspaces"
+    "project project"
     "files files"
     "input input"
     "tools actions";
@@ -2306,6 +2308,11 @@ details[open] > summary.tool-card-header::before {
 .agent-toggle:not(:has(input:checked)):not(:hover) {
   border-color: transparent;
   color: var(--text-muted);
+}
+
+.composer-tools .persistent-toggle:has(input:checked) {
+  color: var(--warn);
+  border-color: currentColor;
 }
 
 .composer-tools .agent-toggle:has(input:focus-visible) {
@@ -2509,6 +2516,14 @@ details[open] > summary.tool-card-header::before {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
+}
+
+.tool-panel-list > .detail-pages {
+  position: sticky;
+  top: -13px;
+  z-index: 2;
+  background: var(--bg-elev);
+  padding: 6px;
 }
 
 .tool-panel-list .tool-card {
@@ -4170,3 +4185,18 @@ button.work-progress:hover { color: var(--text-primary); }
   white-space: nowrap;
 }
 .feedback-head .step-duration + .tool-status-badge { margin-left: 0; }
+
+#composerOptions.hidden ~ :is(#workspacePanel, #projectPanel) { display:none !important; }
+#projectPanel { grid-area:project; min-width:0; margin:4px 0 9px; padding:8px; border:1px solid var(--border-strong); border-radius:12px; }
+.project-row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+#projectSelect, #addRelated { flex:1 1 175px; min-width:0; max-width:100%; }
+#projectStatus { color:var(--text-muted); cursor:pointer; font-size:12px; margin-top:6px; overflow-wrap:anywhere; }
+#projectPreview { font:13px/1.65 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:26vh; overflow:auto; margin:6px 0 0; user-select:text; }
+
+#workspacePanel { grid-area:workspaces; min-width:0; font-size:12px; padding:6px 0; }
+#workspaceStatus { color:var(--text-muted); }
+#workspaceList, #relatedProjects { max-height:110px; overflow:auto; }
+#workspaceList .project-row, #relatedProjects:not(:empty) { margin-top:5px; }
+#workspaceList span { flex:1 1 95px; overflow-wrap:anywhere; }
+#relatedProjects button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+#projectPanel label { font-size:12px; }
