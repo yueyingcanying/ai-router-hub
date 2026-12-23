@@ -57,6 +57,7 @@ const tabs={
  const {origin,hostname}=new URL(url)
  const w=new BrowserWindow({width:1050,height:820,show:!!active,autoHideMenuBar:true,webPreferences:{partition:'persist:'+hostname,preload:path.join(__dirname,'provider.cjs'),sandbox:true,contextIsolation:true,backgroundThrottling:true}})
  w.origin=origin
+ w.webContents.on('did-start-navigation',(_,__,inPlace,mainFrame)=>{if(mainFrame&&!inPlace)w.sendAttempt=null})
  w.on('hide',()=>w.webContents.setBackgroundThrottling(true))
  w.webContents.on('did-finish-load',()=>{
  if(w.webContents.getURL().startsWith(origin+'/'))w.webContents.insertCSS('article[data-testid^="conversation-turn-"]:nth-last-of-type(n+6),model-response:nth-last-of-type(n+6){content-visibility:auto;contain-intrinsic-size:auto 400px}').catch(()=>{})
@@ -72,8 +73,8 @@ const tabs={
  return new Promise((resolve,reject)=>{
  const w=windows.get(id),wc=w.webContents
  if(new URL(wc.getURL()).origin!==w.origin)throw Error('请先完成登录')
- if(msg.type==='SEND_PROMPT')wc.setBackgroundThrottling(false)
- if(msg.type==='STOP_WATCH')wc.setBackgroundThrottling(true)
+ if(msg.type==='SEND_PROMPT'){wc.setBackgroundThrottling(false);if(w.sendAttempt?.id!==msg.requestId)w.sendAttempt={id:msg.requestId,clicked:false}}
+ if(msg.type==='STOP_WATCH'){wc.setBackgroundThrottling(true);if(!msg.requestId||w.sendAttempt?.id===msg.requestId)w.sendAttempt=null}
  const key=++seq
  const t=setTimeout(()=>{pending.delete(key);reject(Error('网页响应超时'))},msg.type==='PING_STATUS'?1500:30000)
  pending.set(key,{wc,finish:r=>{clearTimeout(t);pending.delete(key);resolve(r)}})
@@ -86,8 +87,19 @@ function provider(e){
  return w&&windows.has(w.id)&&e.senderFrame===e.sender.mainFrame&&new URL(e.senderFrame.url).origin===w.origin
 }
 ipc.on('answer',(e,id,r)=>{const p=pending.get(id);if(p?.wc===e.sender&&provider(e))p.finish(r)})
+ipc.handle('provider-click-send',async(e,point)=>{
+ if(!provider(e))throw Error('访问被拒绝');
+ const w=BrowserWindow.fromWebContents(e.sender), attempt=w.sendAttempt;
+ const [width,height]=w.getContentSize(), zoom=e.sender.getZoomFactor();
+ if(!attempt||attempt.clicked||attempt.id!==point?.requestId||
+    !Number.isFinite(point.x)||!Number.isFinite(point.y)||point.x<0||point.y<0||
+    point.x>=width/zoom||point.y>=height/zoom)throw Error('发送请求或坐标无效');
+ attempt.clicked=true;
+ await require('./send-click.cjs').clickWebContents(e.sender,point,()=>!w.isDestroyed()&&w.sendAttempt===attempt&&provider(e));
+ return {ok:true};
+})
 ipc.handle('stream',(e,msg)=>{
- if(provider(e)&&['STREAM_CHUNK','STREAM_ERROR'].includes(msg.type)){if(msg.done||msg.type==='STREAM_ERROR')e.sender.setBackgroundThrottling(true);hub.webContents.send('chunk',msg)}
+ if(provider(e)&&['STREAM_CHUNK','STREAM_ERROR'].includes(msg.type)){if(msg.done||msg.type==='STREAM_ERROR'){e.sender.setBackgroundThrottling(true);const w=BrowserWindow.fromWebContents(e.sender);if(w.sendAttempt?.id===msg.requestId)w.sendAttempt=null}hub.webContents.send('chunk',msg)}
 })
 function trusted(name,fn){ipc.handle(name,(e,...args)=>{
  if(e.sender!==hub.webContents||e.senderFrame!==hub.webContents.mainFrame)throw Error('访问被拒绝')

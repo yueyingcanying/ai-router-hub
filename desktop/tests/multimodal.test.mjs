@@ -105,9 +105,9 @@ for (const mode of ['SSE','JSON','Native']) {
   });
 }
 
-test('unknown or incompatible vision routes fail before any POST', async t => {
+test('unregistered or unconfigured vision routes fail before any POST', async t => {
   const {baseUrl,requests}=await mock(t,r=>r.end());
-  for (const [id,model] of [['qwen-api','qwen4-max'],['qwen-api','foo-vl-max'],['minimax-api',cfg.model],['deepseek-api','deepseek-chat']]) {
+  for (const [id,model] of [['unknown-api','qwen4-max'],['custom-api','foo-vl-max'],['minimax-api',''],['deepseek-api',null]]) {
     assert.equal(supportsVision(id,{model}),false);
     const input=messages();
     await assert.rejects(async () => {
@@ -182,4 +182,16 @@ test('plain file keeps string content and defangs executable tool tags', async (
   assert.ok(text.startsWith(messages().at(-1).content));
   assert.ok(text.includes('中文'));
   assert.ok(!text.includes('<tool_call>'));
+});
+
+test('every registered manually chosen API channel sends image bytes without claiming provider support', async t=>{
+ const {baseUrl,requests}=await mock(t,res=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({choices:[{message:{content:'fixture'}}]}));});
+ for(const [provider,model] of [['deepseek-api','deepseek-v4.1-flash-1214'],['qwen-api','qwen4-max'],['minimax-api','MiniMax/MiniMax-M4']]){
+  assert(supportsVision(provider,{model}));
+  const image=png(),input=messages();
+  await prepareAttachments(input,[image],provider,{model});
+  await streamOpenAICompatible({...cfg,model,baseUrl,messages:input,onChunk(){}});
+  assert.equal(requests.at(-1).model,model);
+  assert.equal(hash(Buffer.from(requests.at(-1).messages.at(-1).content.at(-1).image_url.url.split(',')[1],'base64')),image.sha256);
+ }
 });

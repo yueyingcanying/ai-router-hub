@@ -2,6 +2,7 @@ window.__AI_ROUTER_COMMON__?.registerAdapter({
   name: 'Grok',
   composer: 'form, [data-testid="composer"]',
   attachmentCards: '[data-testid^="attachment-"]:not([data-testid*="menu"]):not([data-testid*="button"]),[data-testid^="file-preview"],[data-file-id],.file-preview',
+  userMessageSelector: '[data-testid="user-message"],[data-message-author-role="user"]',
   inputSelectors: [
     'textarea[aria-label*="Ask"]',
     'textarea[placeholder*="Ask"]',

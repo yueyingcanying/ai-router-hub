@@ -2,6 +2,7 @@ window.__AI_ROUTER_COMMON__?.registerAdapter({
   name: 'Claude',
   composer: 'form, fieldset, [data-testid="chat-input"]',
   attachmentCards: '[data-testid^="file-thumbnail"],[data-testid^="attachment-"]:not([data-testid*="menu"]):not([data-testid*="button"]),[data-testid^="file-preview"],[data-file-id]',
+  userMessageSelector: '[data-testid="user-message"],[data-is-user-message="true"]',
   inputSelectors: [
     'div[contenteditable="true"].ProseMirror',
     'fieldset div[contenteditable="true"]',

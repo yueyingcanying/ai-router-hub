@@ -329,6 +329,110 @@
   }
 
   const visible = el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+
+  function firstVisible(selectors, scope=document) {
+    for (const sel of selectors || []) {
+      try { for (const el of scope.querySelectorAll(sel)) if (visible(el)) return el; }
+      catch { /* selector may be unsupported */ }
+    }
+    return null;
+  }
+  function sendButton(root, config, enabled=true) {
+    if (!root?.isConnected) return null;
+    for (const sel of config.sendButtonSelectors || []) {
+      try {
+        for (const el of root.querySelectorAll(sel)) {
+          if (!visible(el) || el.closest('[hidden],[inert]') ||
+              /feedback|stop|cancel|停止|取消|反馈/i.test(el.getAttribute('aria-label') || '')) continue;
+          if (!enabled || (!el.disabled && !el.hasAttribute('disabled') && el.getAttribute('aria-disabled') !== 'true')) return el;
+        }
+      } catch { /* next selector */ }
+    }
+    return null;
+  }
+  function composerFor(input, config) {
+    if (!input?.isConnected) return null;
+    const candidates=[];
+    for (let el=input.parentElement; el && el !== document.body; el=el.parentElement) {
+      try { if (el.matches(config.composer) || el.matches('form')) candidates.push(el); } catch {}
+    }
+    return candidates.find(el=>sendButton(el,config,false)) || candidates[0] || null;
+  }
+  function inputText(input) {
+    return normalizeForEcho(input?.value ?? input?.innerText ?? '');
+  }
+  function userNodes(config) {
+    const nodes = config.userMessageSelector ? [...document.querySelectorAll(config.userMessageSelector)] : [];
+    if (config.name === 'ChatGPT') {
+      for (const h of document.querySelectorAll('main h4.sr-only')) {
+        if (/^(?:你说|你說|You said)\s*[:：]?\s*$/i.test(h.innerText.trim()) && h.nextElementSibling) nodes.push(h.nextElementSibling);
+      }
+    }
+    return [...new Set(nodes)];
+  }
+  function submitSnapshot(config) {
+    const response=queryAllLast(config), users=userNodes(config);
+    return { users:new Set(users), userCount:users.length,
+      count:response.list.length, last:response.last ? replyMarkdown(response.last):'',
+      generating:Boolean(firstVisible(config.generatingSelectors)) };
+  }
+  async function clickAndConfirm(input, root, button, config, prompt, pending, beginWatch) {
+    if (activeWatch !== pending) return;
+    if (inputText(input) !== normalizeForEcho(prompt) || sendButton(root,config) !== button) {
+      throw Error('输入或发送按钮发生变化，请重新检查网页');
+    }
+    const before=submitSnapshot(config);
+    uncertainUpload=true;
+    if(typeof chrome.runtime.clickSend==='function'){
+      button.scrollIntoView({block:'nearest',inline:'nearest'});
+      const rect=button.getBoundingClientRect();
+      const x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+      const hit=document.elementFromPoint(x,y);
+      if(!hit||!(button===hit||button.contains(hit))||activeWatch!==pending||sendButton(root,config)!==button){
+        throw Error('发送按钮被遮挡或请求失效，请检查网页');
+      }
+      await chrome.runtime.clickSend({requestId:pending.requestId,x,y});
+    }else{
+      button.click();
+    }
+    const deadline=Date.now()+10000;
+    while(activeWatch===pending){
+      const challenge=detectChallengeOrLogin(config.name);
+      if(challenge)throw Error(challenge);
+      const current=firstVisible(config.inputSelectors);
+      const cleared=!current || inputText(current)==='';
+      const nodes=userNodes(config);
+      const newUser=nodes.length>before.userCount && nodes.some(el=>!before.users.has(el) &&
+        normalizeForEcho(el.innerText || el.textContent || '')===normalizeForEcho(prompt));
+      const response=queryAllLast(config);
+      const responseChanged=response.list.length>before.count ||
+        (response.last && replyMarkdown(response.last)!==before.last);
+      const generating=!before.generating && Boolean(firstVisible(config.generatingSelectors));
+      if(newUser || (cleared && (responseChanged || generating))){
+        uncertainUpload=false;beginWatch();return;
+      }
+      if(Date.now()>=deadline)throw Error('已点击发送但未确认网页提交，禁止自动重发；请查看网页确认是否已发送');
+      await new Promise(resolve=>setTimeout(resolve,150));
+    }
+  }
+  async function sendText(input, config, prompt, pending, beginWatch) {
+    if (!setInputText(input,prompt)) throw Error('无法写入提示词');
+    const deadline=Date.now()+10000;
+    while(activeWatch===pending){
+      const challenge=detectChallengeOrLogin(config.name);
+      if(challenge)throw Error(challenge);
+      const current=firstVisible(config.inputSelectors);
+      const root=composerFor(current,config);
+      if(root && attachmentCards(root,config).length)throw Error('网页输入区仍有附件，请清空或刷新');
+      const button=sendButton(root,config);
+      if(button && inputText(current)===normalizeForEcho(prompt)){
+        await clickAndConfirm(current,root,button,config,prompt,pending,beginWatch);return;
+      }
+      if(Date.now()>=deadline)throw Error('未发现当前输入区内可用发送按钮，未发送');
+      await new Promise(resolve=>setTimeout(resolve,150));
+    }
+  }
+
   const busySelector = '[aria-busy="true"],progress,[role="progressbar"],mat-progress-bar,mat-spinner,' +
     '[data-state="uploading"],[data-upload-status="uploading"],[aria-label*="Uploading" i],[aria-label*="正在上传"]';
   const doneSelector = '[data-upload-status="complete"],[data-upload-status="uploaded"],' +
@@ -363,7 +467,7 @@
   }
 
   async function sendWithFiles(input, config, msg, pending, beginWatch) {
-    const root = input.closest(config.composer);
+    const root = composerFor(input,config);
     const files = await buildFileObjects(msg.files);
     if (activeWatch !== pending) return;
     verifyPage(root, config);
@@ -396,7 +500,7 @@
         // uploading to idle. A thumbnail and enabled button alone prove nothing.
         return uploading.has(index) || card.matches(doneSelector) || [...card.querySelectorAll(doneSelector)].some(visible);
       }).every(Boolean);
-      const button = config.sendButtonSelectors.map(sel => root.querySelector(sel)).find(el => el && visible(el));
+      const button = sendButton(root,config);
       const ready = confirmed && ![...root.querySelectorAll(busySelector)].some(visible) &&
         button && !button.disabled && button.getAttribute('aria-disabled') !== 'true';
       if (!ready) stableSince = null;
@@ -405,9 +509,7 @@
         if (!input.isConnected || normalizeForEcho(input.value || input.innerText) !== normalizeForEcho(msg.prompt)) {
           throw Error('网页输入内容发生变化');
         }
-        button.click();
-        uncertainUpload = false;
-        beginWatch();
+        await clickAndConfirm(input,root,button,config,msg.prompt,pending,beginWatch);
         return;
       }
       await new Promise(resolve => setTimeout(resolve, 150));
@@ -472,7 +574,7 @@
           sendResponse({ ready: false, needsUserAction: true, reason: challenge });
           return;
         }
-        const input = queryFirst(config.inputSelectors);
+        const input = firstVisible(config.inputSelectors);
         if (!input) {
           sendResponse({
             ready: false,
@@ -481,7 +583,7 @@
           });
           return;
         }
-        const composer = input.closest(config.composer);
+        const composer = composerFor(input,config);
         const attachmentReady = Boolean(composer && !uncertainUpload && !activeWatch &&
           !attachmentCards(composer,config).length &&
           composer.querySelector('input[type="file"]:not([disabled]),button[aria-label*="attach" i],button[aria-label*="upload" i],button[aria-label*="附件"],button[aria-label*="上传"]'));
@@ -510,7 +612,7 @@
           return;
         }
 
-        const input = queryFirst(config.inputSelectors);
+        const input = firstVisible(config.inputSelectors);
         if (!input) {
           sendResponse({
             ok: false,
@@ -558,64 +660,29 @@
         // A late upload could otherwise get attached to the next text turn.
         if (uncertainUpload) {
           stopActiveWatch();
-          emitError(msg.requestId, config.name + ' 上次上传未确认，请刷新网页后重试');
+          emitError(msg.requestId, config.name + ' 上次上传或发送未确认，请先查看网页，刷新后再重试');
           return;
         }
         if (hasFiles) {
           sendWithFiles(input, config, msg, pending, beginWatch).catch(error => {
             if (activeWatch !== pending) return;
             stopActiveWatch();
-            emitError(msg.requestId, config.name + ' ' + error.message + '，未发送消息。请检查并刷新网页后重试。');
+            emitError(msg.requestId, config.name + ' ' + error.message + '。请查看网页状态，避免重复发送。');
           });
           return;
         }
 
-        const composer = input.closest(config.composer);
+        const composer = composerFor(input,config);
         if (composer && attachmentCards(composer, config).length) {
           stopActiveWatch();
           emitError(msg.requestId, config.name + ' 网页输入区仍有附件，请清空或刷新后重试');
           return;
         }
-        if (!setInputText(input, promptToInsert)) {
+        sendText(input,config,promptToInsert,pending,beginWatch).catch(error=>{
+          if(activeWatch!==pending)return;
           stopActiveWatch();
-          emitError(msg.requestId, config.name + ' 未能写入输入框，请切到该标签页检查');
-          return;
-        }
-
-        const maxAttempts = 8;
-        const retryDelay = 250;
-        const initialDelay = 350;
-
-        const tryClickSend = (attempt = 0) => {
-          if (activeWatch !== pending) return;
-          // 等待点击期间已有更新的请求接管本页：放弃，避免误点发送或顶掉新请求的监听
-          if (seenKey && rootEl.dataset.aiRouterLastRequest !== seenKey) {
-            emitError(msg.requestId, `${config.name} 的请求被新请求打断`, false);
-            return;
-          }
-          const sendBtn = queryFirst(config.sendButtonSelectors);
-          const looksLikeSend =
-            sendBtn &&
-            !sendBtn.disabled &&
-            sendBtn.getAttribute('aria-disabled') !== 'true' &&
-            !sendBtn.hasAttribute('disabled');
-          if (looksLikeSend) {
-            sendBtn.click();
-            beginWatch();
-            return;
-          }
-          if (attempt < maxAttempts) {
-            setTimeout(() => tryClickSend(attempt + 1), retryDelay);
-            return;
-          }
-          input.focus();
-          input.dispatchEvent(
-            new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })
-          );
-          beginWatch();
-        };
-
-        setTimeout(() => tryClickSend(0), initialDelay);
+          emitError(msg.requestId,config.name+' '+error.message,true);
+        });
       }
     };
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

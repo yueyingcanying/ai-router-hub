@@ -2,6 +2,7 @@ window.__AI_ROUTER_COMMON__?.registerAdapter({
   name: 'Gemini',
   composer: 'input-area-v2, input-area, .input-area-container, form',
   attachmentCards: 'file-preview, image-preview, .file-preview, .image-preview, .file-chip, mat-chip, [data-test-id="file-preview"]',
+  userMessageSelector: 'user-query,[data-testid="user-query"]',
   inputSelectors: [
     'rich-textarea div[contenteditable="true"]',
     '.ql-editor[contenteditable="true"]',

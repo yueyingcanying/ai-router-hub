@@ -2,6 +2,7 @@ window.__AI_ROUTER_COMMON__?.registerAdapter({
   name: 'ChatGPT',
   composer: 'form, #thread-bottom-container, [data-testid="composer"]',
   attachmentCards: '[data-testid^="attachment-"]:not([data-testid*="menu"]):not([data-testid*="button"]),[data-testid="file-preview"],[data-testid^="file-thumbnail"],[data-file-id],.group:has(button[aria-label*="Remove file" i]),.group:has(button[aria-label*="移除文件"])',
+  userMessageSelector: '[data-message-author-role="user"],[data-testid="user-message"]',
   inputSelectors: [
     '#prompt-textarea',
     'div[contenteditable="true"][id="prompt-textarea"]',

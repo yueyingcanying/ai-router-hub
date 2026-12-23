@@ -7,9 +7,12 @@ const qwenVision = new Set([
   'qwen-vl-plus', 'qwen-vl-max', 'qwen-vl-plus-latest', 'qwen-vl-max-latest'
 ]);
 const webVision = new Set(['gpt-web', 'gemini-web', 'claude-web', 'grok-web']);
+// All registered API channels may attempt images after manual user selection.
+// Permission to try does not establish actual gateway/model vision support.
+const manualVision = new Set(['deepseek-api','qwen-api','minimax-api']);
 export function supportsVision(providerId, cfg) {
   return webVision.has(providerId) ||
-    (providerId === 'qwen-api' && qwenVision.has(cfg?.model));
+    (manualVision.has(providerId) && typeof cfg?.model === 'string' && Boolean(cfg.model.trim()));
 }
 
 // Conservative local input caps, not advertised model context lengths.
@@ -19,6 +22,7 @@ function inputBudget(providerId, cfg) {
   if (providerId === 'qwen-api' && qwenVision.has(cfg.model)) {
     return cfg.model.startsWith('qwen3-') ? 122880 : 28672;
   }
+  if (providerId === 'deepseek-api' && ['deepseek-v4.1-flash-1214','deepseek-flash'].includes(String(cfg?.model).toLowerCase())) return 245760;
   return 28672;
 }
 

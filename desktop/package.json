@@ -1,6 +1,6 @@
 {
   "name": "ai-router-desktop",
-  "version": "2.0.0-alpha.4",
+  "version": "2.0.0-alpha.5",
   "description": "AI Router Hub Windows 桌面工作台",
   "main": "main.cjs",
   "scripts": {
@@ -34,7 +34,8 @@
       "preload.cjs",
       "vendor/**/*",
       "vault.cjs",
-      "updater.cjs"
+      "updater.cjs",
+      "send-click.cjs"
     ],
     "extraResources": [
       {
@@ -58,7 +59,7 @@
       "allowToChangeInstallationDirectory": true
     },
     "directories": {
-      "output": "release/alpha.4"
+      "output": "release/alpha.5"
     },
     "compression": "normal"
   }

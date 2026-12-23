@@ -24,7 +24,7 @@ const server = createServer(async(req,res)=>{
   const chunks=[]
   for await(const chunk of req) chunks.push(chunk)
   const {model,messages} = JSON.parse(Buffer.concat(chunks))
-  assert.equal(model,retry?'qwen3-vl-plus':'qwen-vl-plus')
+  assert(retry ? model==='qwen3-vl-plus' : ['qwen-vl-plus','deepseek-v4.1-flash-1214'].includes(model))
   calls.push(messages)
   res.setHeader('Content-Type','text/event-stream')
   res.end('data: '+JSON.stringify({choices:[{delta:{content:'mock-ok'}}],usage:{prompt_tokens:42}})+'\n\ndata: [DONE]\n\n')
@@ -61,7 +61,7 @@ async function check(wc){
     } finally {updateModule.fetchReleases=oldFetch;dialog.showMessageBox=oldDialog;}
   }
   const cfg={model:retry?'qwen3-vl-plus':'qwen-vl-plus',baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',apiKey:'mock'}
-  await js('desktop.store("set",{settings:{qwen:'+JSON.stringify(cfg)+'}})')
+  await js('desktop.store("set",{settings:{qwen:'+JSON.stringify(cfg)+',deepseek:'+JSON.stringify({...cfg,model:'deepseek-v4.1-flash-1214'})+'}})')
   const loaded = new Promise(r=>wc.once('did-finish-load',r))
   wc.reload()
   await loaded
@@ -97,19 +97,17 @@ async function check(wc){
     await js('modelSelect.value="auto";sendBtn.click()')
     await until('window.lastAlert?.includes("兼容网页") && count()===1')
     await js('modelSelect.value="deepseek-api"')
-    await send('',0)
-    await until('document.body.innerText.includes("未确认支持图片")')
-    await js('modelSelect.value="qwen-api";$(".reuse-files").click()')
-    await until('count()===1')
     await send('',1)
     assert.equal(calls[0].at(-1).content[1].type,'image_url')
+    await js('modelSelect.value="qwen-api"')
     await send('**纯文本**',2)
     assert(calls[1].every(m=>typeof m.content==='string'))
     await add('picker',Object.keys(manifest).slice(0,3),3)
     await add('drop',Object.keys(manifest).slice(3),6)
     await js("modelSelect.dispatchEvent(new Event('change'));promptInput.value='读取标识'")
     await wait(300)
-    fs.writeFileSync(path.join(root,'audit','composer.png'),(await wc.capturePage()).toPNG())
+    try { fs.writeFileSync(path.join(root,'audit','composer.png'),(await wc.capturePage()).toPNG()) }
+    catch(e) { if(!String(e).includes('UnknownVizError'))throw e; console.log('Screenshot unavailable: UnknownVizError; continue live DOM/request assertions'); }
     await send('读取标识',3)
   } else {
     await js(`{const s=$(".retry-select");s.value='qwen-api';s.dispatchEvent(new Event('change'))}`)

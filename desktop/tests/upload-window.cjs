@@ -28,14 +28,23 @@ function fixture(gemini, scenario) {
   const root = document.querySelector('form');
   window.events = [];
   window.sent = 0;
-  window.ready = false;
+  window.ready = scenario.startsWith('text-');
   window.early = false;
   window.chrome = window.chrome || {};
   window.chrome.runtime = {id: 'mock', onMessage: {addListener(fn) { window.dispatch = fn; }},
     sendMessage(msg) { events.push(msg); }};
-  root.querySelector('button').onclick = () => {
+  const realButton=root.querySelector('button');
+  if(scenario==='text-hidden') {const decoy=realButton.cloneNode();decoy.style.display='none';decoy.onclick=()=>{window.early=true};root.prepend(decoy);}
+  realButton.onclick = () => {
     window.early = !window.ready;
     window.sent++;
+    if(scenario.endsWith('no-op')) {setTimeout(()=>{const now=Date.now();Date.now=()=>now+12000;},200);return;}
+    const input=root.querySelector('textarea,[contenteditable=true]');
+    const turn=document.createElement(gemini?'user-query':'div');
+    if(!gemini)turn.setAttribute('data-message-author-role','user');
+    turn.textContent=input.value??input.innerText;
+    document.body.appendChild(turn);
+    if(input.tagName==='TEXTAREA')input.value='';else input.textContent='';
   };
   async function upload(event) {
     event.preventDefault();
@@ -89,14 +98,14 @@ app.whenReady().then(async () => {
   }) : generated;
   for (const [adapter, scenario] of [
     ['chatgpt','success'], ['gemini','success'], ['chatgpt','error'], ['gemini','cancel'],
-    ['chatgpt','preview'], ['gemini','ignored'], ['chatgpt','wrong'], ['gemini','corrupt'], ['chatgpt','challenge']
+    ['chatgpt','preview'], ['gemini','ignored'], ['chatgpt','wrong'], ['gemini','corrupt'], ['chatgpt','challenge'], ['gemini','no-op'], ['chatgpt','text-hidden'], ['gemini','text-no-op']
   ]) {
     received.length = 0;
     await w.loadURL(url + '/' + scenario);
     await run('(' + fixture + ')(' + (adapter === 'gemini') + ',' + JSON.stringify(scenario) + ')');
     await run(source('common'));
     await run(source(adapter));
-    const files = scenario === 'success' ? marked : generated;
+    const files = scenario.startsWith('text-') ? [] : scenario === 'success' ? marked : generated;
     const msg = {type:'SEND_PROMPT', requestId:'test', prompt:'读取这些文件', files:structuredClone(files)};
     if (scenario === 'corrupt') msg.files[1].sha256 = 'bad';
     await run('dispatch(' + JSON.stringify(msg) + ', {}, () => {})');
@@ -104,16 +113,16 @@ app.whenReady().then(async () => {
       const started = performance.now();
       const timer = setInterval(() => {
         const waited = performance.now() - started;
-        if (sent || events.length || waited > 3600) {
+        if ((sent && ${JSON.stringify(scenario)} .endsWith('no-op')===false) || events.length || waited > 3600) {
           clearInterval(timer);
           resolve({sent, early, events});
         }
       }, 100);
     })`);
-    assert.equal(result.sent, Number(scenario === 'success'), JSON.stringify({scenario,result}));
+    assert.equal(result.sent, Number(['success','no-op','text-hidden','text-no-op'].includes(scenario)), JSON.stringify({scenario,result}));
     assert.equal(result.early, false);
     assert.deepEqual(received.sort(), scenario === 'corrupt' ? [] : files.map(f => f.sha256).sort());
-    if (!['success','cancel'].includes(scenario)) assert.equal(result.events[0]?.type, 'STREAM_ERROR', scenario);
+    if (!['success','cancel','text-hidden'].includes(scenario)) assert.equal(result.events[0]?.type, 'STREAM_ERROR', scenario);
     if (scenario === 'cancel') assert.equal(result.events.length, 0);
     console.log(adapter, scenario, files.length, 'OK');
   }
